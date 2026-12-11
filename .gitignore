@@ -1,0 +1,21 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+*.tsbuildinfo
+
+# Local SQLite database & personal data (NEVER commit personal HR or OAuth tokens)
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# Environment secrets
+.env
+.env.local
+.env.*.local
+
+# Logs & OS files
+*.log
+.DS_Store

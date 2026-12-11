@@ -1,0 +1,228 @@
+import { Hono } from 'hono';
+import {
+  CreateStrengthSessionSchema,
+  UpdateSessionNotesSchema,
+  UpdateSettingsSchema,
+  UpdateWorkoutTemplateSchema,
+} from '../shared/types.ts';
+import type { TemplateId } from '../shared/types.ts';
+import {
+  buildConcept2AuthorizeUrl,
+  exchangeConcept2Code,
+  parseConcept2Csv,
+  syncConcept2Workouts,
+} from './concept2.ts';
+import type { BeatYieldRepository } from './db.ts';
+
+export function createApiApp(
+  repo: BeatYieldRepository,
+  opts?: { fetchImpl?: typeof fetch },
+): Hono {
+  const app = new Hono();
+  let lastOAuthRedirectUri: string | null = null;
+
+  const resolveRedirectUri = (reqUrl: string, explicitOrigin?: string | null): string => {
+    if (explicitOrigin) {
+      return `${explicitOrigin.replace(/\/$/, '')}/api/concept2/callback`;
+    }
+    const u = new URL(reqUrl);
+    return `${u.origin}/api/concept2/callback`;
+  };
+
+  app.get('/api/health', (c) => c.json({ ok: true }));
+
+  app.get('/api/bootstrap', (c) => {
+    return c.json({
+      settings: repo.getPublicSettings(),
+      templates: repo.getTemplates(),
+      strengthSessions: repo.listStrengthSessions(),
+      cardioSessions: repo.listCardioSessions(),
+    });
+  });
+
+  app.get('/api/settings', (c) => c.json(repo.getPublicSettings()));
+
+  app.patch('/api/settings', async (c) => {
+    const body = await c.req.json();
+    const parsed = UpdateSettingsSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid settings payload' }, 400);
+    }
+    return c.json(repo.updateSettings(parsed.data));
+  });
+
+  app.get('/api/templates', (c) => c.json(repo.getTemplates()));
+
+  app.put('/api/templates/:id', async (c) => {
+    const id = c.req.param('id');
+    if (id !== 'A' && id !== 'B') {
+      return c.json({ error: 'BeatYield strictly supports only templates A and B.' }, 400);
+    }
+    const body = await c.req.json();
+    const parsed = UpdateWorkoutTemplateSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid template payload' }, 400);
+    }
+    const updated = repo.updateTemplate(id as TemplateId, parsed.data);
+    return c.json(updated);
+  });
+
+  app.get('/api/strength/sessions', (c) => c.json(repo.listStrengthSessions()));
+
+  app.get('/api/strength/sessions/:id', (c) => {
+    const id = Number(c.req.param('id'));
+    if (!Number.isInteger(id)) return c.json({ error: 'Invalid session ID' }, 400);
+    const session = repo.getStrengthSessionDetail(id);
+    if (!session) return c.json({ error: 'Strength session not found' }, 404);
+    return c.json(session);
+  });
+
+  app.post('/api/strength/sessions', async (c) => {
+    const body = await c.req.json();
+    const parsed = CreateStrengthSessionSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json(
+        { error: parsed.error.issues[0]?.message ?? 'Invalid strength session payload' },
+        400,
+      );
+    }
+    const created = repo.createStrengthSession(parsed.data);
+    return c.json(created, 201);
+  });
+
+  app.patch('/api/strength/sessions/:id', async (c) => {
+    const id = Number(c.req.param('id'));
+    if (!Number.isInteger(id)) return c.json({ error: 'Invalid session ID' }, 400);
+    const body = await c.req.json();
+    const parsed = UpdateSessionNotesSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid notes payload' }, 400);
+    }
+    const updated = repo.updateStrengthSessionNotes(id, parsed.data.notes);
+    if (!updated) return c.json({ error: 'Strength session not found' }, 404);
+    return c.json(updated);
+  });
+
+  app.delete('/api/strength/sessions/:id', (c) => {
+    const id = Number(c.req.param('id'));
+    if (!Number.isInteger(id)) return c.json({ error: 'Invalid session ID' }, 400);
+    const deleted = repo.deleteStrengthSession(id);
+    if (!deleted) return c.json({ error: 'Strength session not found' }, 404);
+    return c.json({ deleted: true });
+  });
+
+  app.get('/api/cardio/sessions', (c) => c.json(repo.listCardioSessions()));
+
+  app.patch('/api/cardio/sessions/:id', async (c) => {
+    const id = Number(c.req.param('id'));
+    if (!Number.isInteger(id)) return c.json({ error: 'Invalid session ID' }, 400);
+    const body = await c.req.json();
+    const parsed = UpdateSessionNotesSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid notes payload' }, 400);
+    }
+    const updated = repo.updateCardioSessionNotes(id, parsed.data.notes);
+    if (!updated) return c.json({ error: 'Cardio session not found' }, 404);
+    return c.json(updated);
+  });
+
+  app.delete('/api/cardio/sessions/:id', (c) => {
+    const id = Number(c.req.param('id'));
+    if (!Number.isInteger(id)) return c.json({ error: 'Invalid session ID' }, 400);
+    const deleted = repo.deleteCardioSession(id);
+    if (!deleted) return c.json({ error: 'Cardio session not found' }, 404);
+    return c.json({ deleted: true });
+  });
+
+  // Concept2 OAuth & Sync
+  app.get('/api/concept2/auth-url', (c) => {
+    const settings = repo.getInternalSettings();
+    if (!settings.concept2_client_id || !settings.concept2_client_secret) {
+      return c.json(
+        {
+          error:
+            'Save your Concept2 Client ID and Client Secret in Concept2 Settings before connecting.',
+        },
+        400,
+      );
+    }
+    const originHeader = c.req.query('origin') || c.req.header('origin') || null;
+    const redirectUri = resolveRedirectUri(c.req.url, originHeader);
+    lastOAuthRedirectUri = redirectUri;
+
+    const authorizeUrl = buildConcept2AuthorizeUrl({
+      clientId: settings.concept2_client_id,
+      redirectUri,
+      environment: settings.concept2_environment,
+    });
+
+    return c.json({ authorizeUrl, redirectUri });
+  });
+
+  app.get('/api/concept2/callback', async (c) => {
+    const code = c.req.query('code');
+    const error = c.req.query('error');
+    if (error || !code) {
+      return c.redirect(`/?concept2_error=${encodeURIComponent(error || 'missing_code')}`);
+    }
+
+    try {
+      const redirectUri = lastOAuthRedirectUri ?? resolveRedirectUri(c.req.url);
+      await exchangeConcept2Code({
+        code,
+        redirectUri,
+        repo,
+        fetchImpl: opts?.fetchImpl,
+      });
+      return c.redirect('/?concept2=connected');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'OAuth callback failed';
+      return c.redirect(`/?concept2_error=${encodeURIComponent(msg)}`);
+    }
+  });
+
+  app.post('/api/concept2/disconnect', (c) => {
+    return c.json(repo.disconnectConcept2());
+  });
+
+  app.post('/api/concept2/sync', async (c) => {
+    try {
+      const fullBackfill = c.req.query('full') === '1';
+      const syncResult = await syncConcept2Workouts({
+        repo,
+        fullBackfill,
+        fetchImpl: opts?.fetchImpl,
+      });
+      return c.json({
+        ...syncResult,
+        settings: repo.getPublicSettings(),
+        cardioSessions: repo.listCardioSessions(),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Concept2 sync failed';
+      return c.json({ error: msg }, 400);
+    }
+  });
+
+  app.post('/api/concept2/import-csv', async (c) => {
+    try {
+      const body = (await c.req.json()) as { csvText?: string };
+      if (!body.csvText || typeof body.csvText !== 'string') {
+        return c.json({ error: 'csvText is required' }, 400);
+      }
+      const parsedRows = parseConcept2Csv(body.csvText);
+      const counts = repo.upsertCardioSessions(parsedRows);
+      return c.json({
+        parsedTotal: parsedRows.length,
+        ...counts,
+        settings: repo.getPublicSettings(),
+        cardioSessions: repo.listCardioSessions(),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to parse Concept2 CSV';
+      return c.json({ error: msg }, 400);
+    }
+  });
+
+  return app;
+}

@@ -1,0 +1,26 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  accent-color: #10b981;
+  scrollbar-color: #52525b #09090b;
+}
+
+/* Native modal scroll containment per modern-web-guidance */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(9, 9, 11, 0.78);
+  backdrop-filter: blur(4px);
+}
+
+/* User-interaction-only invalid field feedback */
+input:not([type="range"]):user-invalid,
+textarea:user-invalid,
+select:user-invalid {
+  border-color: #f43f5e;
+}

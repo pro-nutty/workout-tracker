@@ -1,0 +1,153 @@
+import type {
+  CardioSessionSummary,
+  SettingsPublic,
+  StrengthSessionDetail,
+  StrengthSessionSummary,
+  TemplateId,
+  WorkoutTemplate,
+} from '../../shared/types.ts';
+
+export interface BootstrapPayload {
+  settings: SettingsPublic;
+  templates: WorkoutTemplate[];
+  strengthSessions: StrengthSessionSummary[];
+  cardioSessions: CardioSessionSummary[];
+}
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const resp = await fetch(url, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    const errMsg = (data as { error?: string }).error || `Request failed (${resp.status})`;
+    throw new Error(errMsg);
+  }
+  return data as T;
+}
+
+export const api = {
+  bootstrap: () => requestJson<BootstrapPayload>('/api/bootstrap'),
+
+  updateSettings: (payload: Partial<{
+    userBodyweightLbs: number;
+    maxZone2Hr: number;
+    concept2ClientId: string;
+    concept2ClientSecret: string;
+    concept2Environment: 'production' | 'development';
+    showSimulated: boolean;
+  }>) =>
+    requestJson<SettingsPublic>('/api/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  updateTemplate: (
+    id: TemplateId,
+    payload: {
+      name: string;
+      intervalSeconds: number;
+      totalRounds: number;
+      slots: Array<{
+        exerciseName: string;
+        targetReps: number;
+        repRangeLabel?: string | null;
+        weightLbs: number;
+        isRest: boolean;
+      }>;
+    },
+  ) =>
+    requestJson<WorkoutTemplate>(`/api/templates/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  createStrengthSession: (payload: {
+    templateId: TemplateId;
+    templateNameSnapshot: string;
+    startedAt: string;
+    endedAt: string;
+    wallDurationSeconds: number;
+    plannedRounds: number;
+    completedRounds: number;
+    isPartial: boolean;
+    isSimulated: boolean;
+    notes: string;
+    rounds: Array<{
+      roundNumber: number;
+      exerciseName: string;
+      plannedReps: number;
+      completedReps: number;
+      weightLbs: number;
+      isRest: boolean;
+    }>;
+    rawHrReadings: Array<{
+      elapsedSecond: number;
+      bpm: number;
+      rrIntervalsMs?: number[];
+    }>;
+  }) =>
+    requestJson<StrengthSessionDetail>('/api/strength/sessions', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getStrengthSessionDetail: (id: number) =>
+    requestJson<StrengthSessionDetail>(`/api/strength/sessions/${id}`),
+
+  updateStrengthNotes: (id: number, notes: string) =>
+    requestJson<StrengthSessionSummary>(`/api/strength/sessions/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ notes }),
+    }),
+
+  deleteStrengthSession: (id: number) =>
+    requestJson<{ deleted: boolean }>(`/api/strength/sessions/${id}`, {
+      method: 'DELETE',
+    }),
+
+  updateCardioNotes: (id: number, notes: string) =>
+    requestJson<CardioSessionSummary>(`/api/cardio/sessions/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ notes }),
+    }),
+
+  deleteCardioSession: (id: number) =>
+    requestJson<{ deleted: boolean }>(`/api/cardio/sessions/${id}`, {
+      method: 'DELETE',
+    }),
+
+  getConcept2AuthUrl: () =>
+    requestJson<{ authorizeUrl: string; redirectUri: string }>(
+      `/api/concept2/auth-url?origin=${encodeURIComponent(window.location.origin)}`,
+    ),
+
+  disconnectConcept2: () =>
+    requestJson<SettingsPublic>('/api/concept2/disconnect', { method: 'POST' }),
+
+  syncConcept2: (full = false) =>
+    requestJson<{
+      fetchedTotal: number;
+      importedOrUpdated: number;
+      skippedMissingHr: number;
+      syncedAt: string;
+      settings: SettingsPublic;
+      cardioSessions: CardioSessionSummary[];
+    }>(`/api/concept2/sync${full ? '?full=1' : ''}`, { method: 'POST' }),
+
+  importConcept2Csv: (csvText: string) =>
+    requestJson<{
+      parsedTotal: number;
+      importedOrUpdated: number;
+      skippedMissingHr: number;
+      settings: SettingsPublic;
+      cardioSessions: CardioSessionSummary[];
+    }>('/api/concept2/import-csv', {
+      method: 'POST',
+      body: JSON.stringify({ csvText }),
+    }),
+};
