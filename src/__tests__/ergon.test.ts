@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { buildFourWeekActivityGrid, toLocalDateKey } from '../shared/activityRibbon.ts';
 import { parseHeartRateMeasurement } from '../shared/bleHeartRate.ts';
 import {
   analyzeMindSession,
@@ -595,5 +596,224 @@ describe('Mind & Breath HRV DSP engine (artifact filter, FFT coherence, RMSSD, K
     expect(kpi.rolling30dAvg).toBe(50);
     expect(kpi.deltaPct).toBe(20);
     expect(formatShortMindDesc(sessions[0])).toBe('Resonance 5.5 bpm (10:00) · 88 coh · 48 ms');
+  });
+});
+
+describe('4-Week Activity Ribbon Grid (3 x 28)', () => {
+  it('buckets Strength A/B, Cardio, and combined Breath+Meditation across rolling 28 local days', () => {
+    const now = new Date(2026, 11, 12, 15, 0, 0); // Local Dec 12, 2026 15:00
+    const mkLocalIso = (daysAgo: number, hour = 10) =>
+      new Date(2026, 11, 12 - daysAgo, hour, 0, 0).toISOString();
+
+    const strengthSessions: StrengthSessionSummary[] = [
+      {
+        id: 1,
+        templateId: 'A',
+        templateNameSnapshot: 'Workout A',
+        startedAt: mkLocalIso(0, 9),
+        endedAt: mkLocalIso(0, 9),
+        wallDurationSeconds: 1200,
+        plannedRounds: 20,
+        completedRounds: 20,
+        totalTonnageLbs: 7250,
+        avgHr: 130,
+        totalHeartbeats: 2600,
+        yieldLbsPerBeat: 2.79,
+        isPartial: false,
+        isSimulated: false,
+        bleDropoutSeconds: 0,
+        notes: '',
+      },
+      {
+        id: 2,
+        templateId: 'B',
+        templateNameSnapshot: 'Workout B',
+        startedAt: mkLocalIso(2, 18),
+        endedAt: mkLocalIso(2, 18),
+        wallDurationSeconds: 1200,
+        plannedRounds: 20,
+        completedRounds: 20,
+        totalTonnageLbs: 6400,
+        avgHr: 125,
+        totalHeartbeats: 2500,
+        yieldLbsPerBeat: 2.56,
+        isPartial: false,
+        isSimulated: false,
+        bleDropoutSeconds: 0,
+        notes: '',
+      },
+      // Simulated session should be excluded when showSimulated=false
+      {
+        id: 3,
+        templateId: 'A',
+        templateNameSnapshot: 'Workout A',
+        startedAt: mkLocalIso(1, 10),
+        endedAt: mkLocalIso(1, 10),
+        wallDurationSeconds: 600,
+        plannedRounds: 20,
+        completedRounds: 20,
+        totalTonnageLbs: 5000,
+        avgHr: 120,
+        totalHeartbeats: 1200,
+        yieldLbsPerBeat: 4.16,
+        isPartial: false,
+        isSimulated: true,
+        bleDropoutSeconds: 0,
+        notes: '',
+      },
+      // Out-of-window session (30 days ago) should be excluded
+      {
+        id: 4,
+        templateId: 'A',
+        templateNameSnapshot: 'Workout A',
+        startedAt: mkLocalIso(30, 10),
+        endedAt: mkLocalIso(30, 10),
+        wallDurationSeconds: 1200,
+        plannedRounds: 20,
+        completedRounds: 20,
+        totalTonnageLbs: 7000,
+        avgHr: 130,
+        totalHeartbeats: 2600,
+        yieldLbsPerBeat: 2.69,
+        isPartial: false,
+        isSimulated: false,
+        bleDropoutSeconds: 0,
+        notes: '',
+      },
+    ];
+
+    const cardioSessions = [
+      {
+        id: 10,
+        concept2ResultId: 'c10',
+        performedAt: mkLocalIso(0, 7),
+        workoutType: 'FixedTimeSplits',
+        category: 'steady_state' as const,
+        workDistanceM: 7000,
+        workTimeTenths: 18000, // 30m
+        restTimeTenths: 0,
+        avgHr: 140,
+        maxHr: 148,
+        totalHeartbeats: 4200,
+        yieldMPerBeat: 1.67,
+        missingHr: false,
+        source: 'api' as const,
+        notes: '',
+      },
+    ];
+
+    const mindSessions = [
+      {
+        id: 20,
+        mode: 'breath' as const,
+        protocol: 'resonance_equal' as const,
+        targetBreathBpm: 5.5,
+        challengeLevel: 'standard' as const,
+        timerType: 'countdown' as const,
+        plannedDurationSeconds: 600,
+        actualDurationSeconds: 600, // 10m
+        startedAt: mkLocalIso(0, 8),
+        endedAt: mkLocalIso(0, 8),
+        coherenceScore: 76,
+        peakCoherence: 88,
+        pctLow: 10,
+        pctMedium: 20,
+        pctHigh: 70,
+        rmssdMs: 55,
+        avgHr: 64,
+        hrDropBpm: 3,
+        rsaSwingBpm: 10,
+        artifactCount: 0,
+        isPartial: false,
+        isSimulated: false,
+        notes: '',
+      },
+      {
+        id: 21,
+        mode: 'meditation' as const,
+        protocol: 'open_meditation' as const,
+        targetBreathBpm: null,
+        challengeLevel: 'standard' as const,
+        timerType: 'countdown' as const,
+        plannedDurationSeconds: 900,
+        actualDurationSeconds: 900, // 15m
+        startedAt: mkLocalIso(0, 20),
+        endedAt: mkLocalIso(0, 20),
+        coherenceScore: 62,
+        peakCoherence: 74,
+        pctLow: 15,
+        pctMedium: 40,
+        pctHigh: 45,
+        rmssdMs: 52,
+        avgHr: 60,
+        hrDropBpm: 4,
+        rsaSwingBpm: 7,
+        artifactCount: 0,
+        isPartial: false,
+        isSimulated: false,
+        notes: '',
+      },
+      {
+        id: 22,
+        mode: 'meditation' as const,
+        protocol: 'open_meditation' as const,
+        targetBreathBpm: null,
+        challengeLevel: 'standard' as const,
+        timerType: 'countdown' as const,
+        plannedDurationSeconds: 600,
+        actualDurationSeconds: 600, // 10m
+        startedAt: mkLocalIso(27, 8),
+        endedAt: mkLocalIso(27, 8),
+        coherenceScore: 58,
+        peakCoherence: 70,
+        pctLow: 20,
+        pctMedium: 40,
+        pctHigh: 40,
+        rmssdMs: 50,
+        avgHr: 61,
+        hrDropBpm: 2,
+        rsaSwingBpm: 6,
+        artifactCount: 0,
+        isPartial: false,
+        isSimulated: false,
+        notes: '',
+      },
+    ];
+
+    const grid = buildFourWeekActivityGrid({
+      strengthSessions,
+      cardioSessions,
+      mindSessions,
+      showSimulated: false,
+      now,
+    });
+
+    expect(grid.days).toHaveLength(28);
+    expect(grid.weeks).toHaveLength(4);
+    expect(grid.days[27].isToday).toBe(true);
+    expect(grid.days[27].dateKey).toBe(toLocalDateKey(now));
+
+    // Today has Strength A, Cardio, and BOTH Breath + Meditation
+    expect(grid.days[27].strengthBadge).toBe('A');
+    expect(grid.days[27].cardio).toHaveLength(1);
+    expect(grid.days[27].mindKind).toBe('both');
+
+    // Yesterday's simulated strength session was excluded
+    expect(grid.days[26].strengthBadge).toBeNull();
+
+    // 2 days ago has Strength B
+    expect(grid.days[25].strengthBadge).toBe('B');
+
+    // Day 0 (27 days ago) is inside window and has Meditation
+    expect(grid.days[0].mindKind).toBe('meditation');
+
+    // Active days: day 0, day 25, day 27 => 3 active days
+    expect(grid.activeDays).toBe(3);
+    expect(grid.strengthCount).toBe(2);
+    expect(grid.cardioCount).toBe(1);
+    expect(grid.mindCount).toBe(3);
+    expect(grid.totalSessions).toBe(6);
+    // Minutes: 20 + 20 + 30 + 10 + 15 + 10 = 105m
+    expect(grid.totalMinutes).toBe(105);
   });
 });

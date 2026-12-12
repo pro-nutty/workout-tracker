@@ -42,7 +42,7 @@ export function MindBreathDashboard({
   onSelectSession,
 }: MindBreathDashboardProps) {
   return (
-    <main className="mx-auto grid w-full max-w-[1680px] items-start grid-cols-1 gap-6 p-6 lg:grid-cols-2">
+    <main className="mx-auto grid w-full max-w-[1680px] items-start grid-cols-1 gap-6 px-6 pb-6 pt-5 lg:grid-cols-2">
       <MindPanel
         mode="breath"
         title="Breath Biofeedback"

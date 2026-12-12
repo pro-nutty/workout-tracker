@@ -42,6 +42,7 @@ import type {
   TemplateId,
   WorkoutTemplate,
 } from '../shared/types.ts';
+import { ActivityRibbon } from './components/ActivityRibbon.tsx';
 import { Concept2Modal } from './components/Concept2Modal.tsx';
 import { ConfigureWorkoutsModal } from './components/ConfigureWorkoutsModal.tsx';
 import { KpiStrip } from './components/KpiStrip.tsx';
@@ -447,6 +448,17 @@ export function App() {
         )}
       </header>
 
+      {/* Shared 4-Week Activity Overview (3 × 28 Telemetry Ribbon) */}
+      <div className="mx-auto w-full max-w-[1680px] px-6 pt-5">
+        <ActivityRibbon
+          strengthSessions={strengthSessions}
+          cardioSessions={cardioSessions}
+          mindSessions={mindSessions}
+          showSimulated={showSim}
+          onSelectSession={(target) => setSelectedSession(target)}
+        />
+      </div>
+
       {/* Main 50% / 50% Vertically Split Desktop Dashboard */}
       {activeView === 'mind' ? (
         <MindBreathDashboard
@@ -459,7 +471,7 @@ export function App() {
           onSelectSession={(s) => setSelectedSession({ kind: 'mind', summary: s })}
         />
       ) : (
-      <main className="mx-auto grid w-full max-w-[1680px] items-start grid-cols-1 gap-6 p-6 lg:grid-cols-2">
+      <main className="mx-auto grid w-full max-w-[1680px] items-start grid-cols-1 gap-6 px-6 pb-6 pt-5 lg:grid-cols-2">
         {/* LEFT PANEL — STRENGTH (lbs / beat) */}
         <section className="relative overflow-hidden flex flex-col rounded-3xl border border-zinc-800/80 bg-gradient-to-b from-zinc-900/70 via-zinc-950/90 to-zinc-950 p-6 shadow-[0_20px_50px_-24px_rgba(0,0,0,0.9)]">
           <div
