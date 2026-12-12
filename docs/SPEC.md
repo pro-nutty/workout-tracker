@@ -9,16 +9,26 @@ This specification merges the original **Ergon PRD** with all architectural, mat
 **Ergon** is a local-first desktop web application that tracks physical conditioning efficiency across strength and rowing by normalizing mechanical output against cardiac cost (**work performed per heartbeat**).
 
 ### 1.1 Strength Efficiency (`lbs / beat`)
-$$\text{Strength Yield} = \frac{\text{Completed Tonnage (lbs)}}{\text{Total Wall-Clock Heartbeats}}$$
 
-- **Completed Tonnage (`lbs`):** Sum of $\text{load}_{\text{lbs}} \times \text{completed\_reps}$ across all rounds in the session.
+$$
+\text{Strength Yield} = \frac{\text{Completed Tonnage (lbs)}}{\text{Total Wall-Clock Heartbeats}}
+$$
+
+- **Completed Tonnage (`lbs`):** Sum of $\text{load}_{\text{lbs}} \times \text{completed reps}$ across all rounds in the session.
 - **Total Wall-Clock Heartbeats:** Integrated from 1Hz live BLE Heart Rate from `Start` to session completion (`End` or `End Early`):
-  $$\text{Total Beats} = \sum_{t=1}^{T_{\text{wall}}} \frac{\text{BPM}_t}{60}$$
+
+  $$
+  \text{Total Beats} = \sum_{t=1}^{T_{\text{wall}}} \frac{\text{BPM}_t}{60}
+  $$
+
 - **Pause Rule:** Pressing `Pause` freezes the EMOM interval timer, **not** heartbeat accumulation. Wall-clock cardiac cost continues counting while paused so mid-session rest cannot artificially inflate `lbs / beat`.
 - **Early Termination Rule:** Pressing `End Early` saves completed tonnage and heartbeats accumulated up to termination, and marks the session **`Partial`**.
 
 ### 1.2 Cardio Efficiency (`m / beat`)
-$$\text{Cardio Yield} = \frac{\text{Work Distance (m)}}{\text{Avg Work HR (bpm)} \times \left(\frac{\text{Work Time (s)}}{60}\right)}$$
+
+$$
+\text{Cardio Yield} = \frac{\text{Work Distance (m)}}{\text{Avg Work HR (bpm)} \times \left(\frac{\text{Work Time (s)}}{60}\right)}
+$$
 
 - Computed directly from Concept2 Logbook summary work metrics (`distance`, `time`, and `heart_rate.average`) for both continuous and interval rows.
 
@@ -29,7 +39,7 @@ $$\text{Cardio Yield} = \frac{\text{Work Distance (m)}}{\text{Avg Work HR (bpm)}
 ```mermaid
 flowchart LR
   Polar["Polar H9/H10 Strap"] -- "Web Bluetooth GATT (0x180D / 0x2A37)" --> SPA["Vite + React + TS Client (localhost)"]
-  SPA -- "REST /api/*" --> API["Local Node API (Hono/Express)"]
+  SPA -- "REST /api/*" --> API["Local Node API (Hono)"]
   API -- "SQLite" --> DB[("data/ergon.db (Gitignored SQLite)")]
   API -- "OAuth 2.0 (results:read)" --> C2["Concept2 Logbook API"]
 ```
