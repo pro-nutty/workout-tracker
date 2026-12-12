@@ -321,7 +321,7 @@ export function App() {
               </span>
               <span className="text-2xl font-black tracking-tight text-white truncate">Ergon</span>
               <span className="hidden rounded-full border border-zinc-800 bg-zinc-900/60 px-3 py-0.5 text-xs font-medium text-zinc-400 xl:inline-block">
-                Conditioning Lab
+                Performance Lab
               </span>
             </div>
 
