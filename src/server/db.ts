@@ -58,7 +58,9 @@ export interface UpsertCardioSessionInput {
 export class ErgonRepository {
   readonly db: DatabaseSync;
 
-  constructor(dbPath: string = path.resolve(process.cwd(), 'data', 'ergon.db')) {
+  constructor(
+    dbPath: string = process.env.ERGON_DB_PATH || path.resolve(process.cwd(), 'data', 'ergon.db'),
+  ) {
     if (dbPath !== ':memory:') {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     }

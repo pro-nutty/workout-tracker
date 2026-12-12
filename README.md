@@ -24,6 +24,15 @@ Open **http://localhost:5173** in Google Chrome or Microsoft Edge.
 
 - `npm run dev` — Run local Hono SQLite API (`127.0.0.1:3001`) + Vite client (`localhost:5173`)
 - `npm run build` — Typecheck and build production bundle into `dist/`
-- `npm start` — Run single-process production server on `127.0.0.1:3001`
+- `npm run start` — Run single-process production server on `127.0.0.1:3001` (or `PORT`)
+- `npm run prod:sync` — Restart the macOS `com.ergon.server` LaunchAgent (auto-pulls `origin/main`, rebuilds if changed, and restarts on `http://localhost:4173`)
 - `npm test` — Run Vitest unit and API integration tests
 - `npm run typecheck` — Run TypeScript compiler checks
+
+## Always-On Local Production Setup (macOS)
+
+The macOS LaunchAgent (`~/Library/LaunchAgents/com.ergon.server.plist`) runs `scripts/start-prod.sh` from a dedicated detached-HEAD git worktree (`/Users/nutty/agy/ergon-prod`) with its SQLite database stored outside any Git checkout at `~/Library/Application Support/Ergon/ergon.db` (`ERGON_DB_PATH`).
+
+- On every Mac login/reboot (or whenever you run `npm run prod:sync`), `scripts/start-prod.sh` fetches `origin/main`, runs `npm ci` + `npm run build` only if the commit changed, and starts Ergon on **`http://localhost:4173`**.
+- If offline, it skips the Git fetch and launches the existing local build immediately.
+- Your dev repo (`/Users/nutty/agy/workout_tracker`) stays completely isolated on its own local `data/ergon.db` so feature branches never affect your live workout app.

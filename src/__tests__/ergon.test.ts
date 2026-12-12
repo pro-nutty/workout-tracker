@@ -393,4 +393,20 @@ describe('SQLite Repository & Hono API end-to-end integration', () => {
 
     repo.close();
   });
+
+  it('respects ERGON_DB_PATH environment variable when no explicit path is passed', () => {
+    const prev = process.env.ERGON_DB_PATH;
+    process.env.ERGON_DB_PATH = ':memory:';
+    try {
+      const repo = new ErgonRepository();
+      expect(repo.getTemplates()).toHaveLength(2);
+      repo.close();
+    } finally {
+      if (prev === undefined) {
+        delete process.env.ERGON_DB_PATH;
+      } else {
+        process.env.ERGON_DB_PATH = prev;
+      }
+    }
+  });
 });

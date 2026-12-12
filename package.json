@@ -10,6 +10,7 @@
     "dev:web": "vite --port 5173",
     "build": "tsc --noEmit && vite build",
     "start": "NODE_ENV=production node --no-warnings=ExperimentalWarning --import tsx src/server/index.ts",
+    "prod:sync": "launchctl kickstart -k gui/$(id -u)/com.ergon.server",
     "test": "NODE_OPTIONS='--no-warnings=ExperimentalWarning' vitest run",
     "typecheck": "tsc --noEmit"
   },
