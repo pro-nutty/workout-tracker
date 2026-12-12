@@ -13,25 +13,25 @@ This specification merges the original **Ergon PRD** with all architectural, mat
 
 ### 1.1 Strength Efficiency (`lbs / beat`)
 
-$$
+```math
 \text{Strength Yield} = \frac{\text{Completed Tonnage (lbs)}}{\text{Total Wall-Clock Heartbeats}}
-$$
+```
 
 - **Completed Tonnage (`lbs`):** Sum of $\text{load}_{\text{lbs}} \times \text{completed reps}$ across all rounds in the session.
 - **Total Wall-Clock Heartbeats:** Integrated from 1Hz live BLE Heart Rate from `Start` to session completion (`End` or `End Early`):
 
-  $$
+  ```math
   \text{Total Beats} = \sum_{t=1}^{T_{\text{wall}}} \frac{\text{BPM}_t}{60}
-  $$
+  ```
 
 - **Pause Rule:** Pressing `Pause` freezes the EMOM interval timer, **not** heartbeat accumulation. Wall-clock cardiac cost continues counting while paused so mid-session rest cannot artificially inflate `lbs / beat`.
 - **Early Termination Rule:** Pressing `End Early` saves completed tonnage and heartbeats accumulated up to termination, and marks the session **`Partial`**.
 
 ### 1.2 Cardio Efficiency (`m / beat`)
 
-$$
+```math
 \text{Cardio Yield} = \frac{\text{Work Distance (m)}}{\text{Avg Work HR (bpm)} \times \left(\frac{\text{Work Time (s)}}{60}\right)}
-$$
+```
 
 - Computed directly from Concept2 Logbook summary work metrics (`distance`, `time`, and `heart_rate.average`) for both continuous and interval rows.
 
@@ -39,19 +39,19 @@ $$
 
 - **Cardiac Coherence (`0–100` & `% Time in High Coherence`):** emWave2 / HeartMath-style spectral power concentration around the respiratory sinus arrhythmia (`~0.1 Hz`) sine wave over rolling `64-second` RR-interval windows:
 
-  $$
+  ```math
   \text{Coherence Ratio} = \frac{\text{Peak Power}}{\max(\epsilon,\ \text{Total Power} - \text{Peak Power})}
-  $$
+  ```
 
-  $$
+  ```math
   \text{Coherence Score} = \text{round}\left(100 \times \frac{\text{Coherence Ratio}}{\text{Coherence Ratio} + 1.5}\right)
-  $$
+  ```
 
 - **RMSSD (`ms`):** Root Mean Square of Successive RR-Interval Differences (gold-standard parasympathetic vagal tone metric across clean adjacent RR pairs):
 
-  $$
+  ```math
   \text{RMSSD} = \sqrt{\frac{1}{N} \sum_{i=1}^{N} (RR_{i+1} - RR_i)^2}
-  $$
+  ```
 
 ---
 
@@ -147,9 +147,9 @@ flowchart LR
   - Maps `Coherence Ratio` via a fixed, immutable `0–100` formula so long-term trend charts stay apples-to-apples regardless of Challenge Level.
   - **Minimum Valid Window:** Requires at least **`60 seconds`** of RR data to score spectral coherence (showing a calm `"Calibrating HRV window..."` warmup during the first minute).
 - **emWave2 Challenge Levels (Live Biofeedback Zone & `% High Coherence` Thresholds):**
-  - **Standard:** Medium $\ge 35$, High (Green) $\ge 55$
-  - **High:** Medium $\ge 45$, High (Green) $\ge 68$
-  - **Master:** Medium $\ge 55$, High (Green) $\ge 78$
+  - **Standard:** Medium ≥ 35, High (Green) ≥ 55
+  - **High:** Medium ≥ 45, High (Green) ≥ 68
+  - **Master:** Medium ≥ 55, High (Green) ≥ 78
 - **Supporting Session KPIs:**
   - **HR Drop (`bpm`):** Mean HR of the first 2 minutes minus mean HR of the final 2 minutes (splits first half vs. second half for `1–4 min` sessions); positive values indicate downward cardiac settling.
   - **RSA Swing (`bpm`):** Mean peak-to-trough instantaneous HR excursion across `15-second` windows.
