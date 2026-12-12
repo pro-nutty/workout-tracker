@@ -5,7 +5,6 @@ import {
   Play,
   RefreshCw,
   Settings,
-  SlidersHorizontal,
   Upload,
   Waves,
 } from 'lucide-react';
@@ -23,7 +22,10 @@ import {
   computeStrengthKpi,
   filterByDateRange,
   filterCardioSessions,
+  formatDaysAgo,
   formatDuration,
+  formatShortCardioDesc,
+  formatShortStrengthDesc,
 } from '../shared/metrics.ts';
 import type {
   CardioCategoryFilter,
@@ -109,7 +111,7 @@ export function App() {
       })
       .catch((err) => {
         if (!cancelled) {
-          setBootError(err instanceof Error ? err.message : 'Failed to load BeatYield API');
+          setBootError(err instanceof Error ? err.message : 'Failed to load Ergon API');
         }
       })
       .finally(() => {
@@ -160,22 +162,49 @@ export function App() {
     [strengthSessions, strengthTemplateFilter, showSim],
   );
 
+  const strengthVisibleAllDates = useMemo(
+    () =>
+      strengthSessions
+        .filter((s) => (showSim ? true : !s.isSimulated))
+        .filter((s) =>
+          strengthTemplateFilter === 'ALL' ? true : s.templateId === strengthTemplateFilter,
+        )
+        .sort((a, b) => new Date(a.startedAt).getTime() - new Date(b.startedAt).getTime()),
+    [strengthSessions, showSim, strengthTemplateFilter],
+  );
+
   const strengthChartPoints = useMemo(() => {
-    const visible = strengthSessions
-      .filter((s) => (showSim ? true : !s.isSimulated))
-      .filter((s) =>
-        strengthTemplateFilter === 'ALL' ? true : s.templateId === strengthTemplateFilter,
-      );
-    const inRange = filterByDateRange(visible, (s) => s.startedAt, strengthDateRange);
-    return inRange
-      .sort((a, b) => new Date(a.startedAt).getTime() - new Date(b.startedAt).getTime())
-      .map((s) => ({
-        ts: new Date(s.startedAt).getTime(),
-        yieldA: s.templateId === 'A' ? s.yieldLbsPerBeat : null,
-        yieldB: s.templateId === 'B' ? s.yieldLbsPerBeat : null,
-        session: s,
-      }));
-  }, [strengthSessions, showSim, strengthTemplateFilter, strengthDateRange]);
+    const inRange = filterByDateRange(
+      strengthVisibleAllDates,
+      (s) => s.startedAt,
+      strengthDateRange,
+    );
+    return inRange.map((s) => ({
+      ts: new Date(s.startedAt).getTime(),
+      yieldA: s.templateId === 'A' ? s.yieldLbsPerBeat : null,
+      yieldB: s.templateId === 'B' ? s.yieldLbsPerBeat : null,
+      session: s,
+    }));
+  }, [strengthVisibleAllDates, strengthDateRange]);
+
+  const recentStrengthItems = useMemo(
+    () =>
+      [...strengthVisibleAllDates]
+        .reverse()
+        .slice(0, 3)
+        .map((s) => ({
+          id: s.id,
+          desc: formatShortStrengthDesc(s),
+          daysAgo: formatDaysAgo(s.startedAt),
+          dotColor: s.isPartial
+            ? 'bg-amber-400'
+            : s.templateId === 'B'
+              ? 'bg-sky-400'
+              : 'bg-emerald-400',
+          onClick: () => setSelectedSession({ kind: 'strength', summary: s }),
+        })),
+    [strengthVisibleAllDates],
+  );
 
   // Cardio filtered data & KPI
   const maxZone2Hr = settings?.maxZone2Hr ?? 145;
@@ -212,6 +241,21 @@ export function App() {
       }));
   }, [cardioMatchingAllDates, cardioDateRange]);
 
+  const recentCardioItems = useMemo(
+    () =>
+      [...cardioMatchingAllDates]
+        .sort((a, b) => new Date(b.performedAt).getTime() - new Date(a.performedAt).getTime())
+        .slice(0, 3)
+        .map((s) => ({
+          id: s.id,
+          desc: formatShortCardioDesc(s),
+          daysAgo: formatDaysAgo(s.performedAt),
+          dotColor: s.category === 'intervals' ? 'bg-violet-400' : 'bg-cyan-400',
+          onClick: () => setSelectedSession({ kind: 'cardio', summary: s }),
+        })),
+    [cardioMatchingAllDates],
+  );
+
   const computeTimeDomain = (points: Array<{ ts: number }>): [number, number] | ['dataMin', 'dataMax'] => {
     if (points.length === 1) {
       const only = points[0].ts;
@@ -225,7 +269,7 @@ export function App() {
       <div className="flex min-h-screen items-center justify-center bg-zinc-950 text-zinc-400">
         <div className="flex items-center gap-3 text-sm">
           <Activity className="h-5 w-5 animate-pulse text-emerald-400" />
-          Loading BeatYield local database...
+          Loading Ergon local database...
         </div>
       </div>
     );
@@ -235,7 +279,7 @@ export function App() {
     return (
       <div className="flex min-h-screen items-center justify-center bg-zinc-950 p-6">
         <div className="max-w-md rounded-2xl border border-rose-500/40 bg-rose-950/20 p-6 text-sm text-rose-200">
-          <div className="font-semibold text-rose-100">Unable to reach local BeatYield API</div>
+          <div className="font-semibold text-rose-100">Unable to reach local Ergon API</div>
           <p className="mt-2 text-xs text-rose-200/80">{bootError}</p>
           <p className="mt-3 text-xs text-zinc-400">
             Make sure both API and Web servers are running via <code>npm run dev</code>.
@@ -246,96 +290,80 @@ export function App() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-zinc-950 text-zinc-100">
-      {/* Top Navigation & Action Bar */}
-      <header className="sticky top-0 z-20 border-b border-zinc-800/90 bg-zinc-950/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-[1680px] flex-wrap items-center justify-between gap-4 px-5 py-3.5">
+    <div className="flex min-h-screen flex-col text-zinc-100">
+      {/* Top Navigation & Action Bar — Option C (Editorial Athletic) */}
+      <header className="sticky top-0 z-20 border-b border-zinc-800/70 bg-zinc-950/80 backdrop-blur-xl">
+        <div className="mx-auto flex h-[72px] max-w-[1680px] items-center justify-between gap-4 px-6">
           {/* Brand */}
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-400 shadow-[0_0_20px_rgba(16,185,129,0.18)]">
-              <Activity className="h-5 w-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-lg font-extrabold tracking-tight text-white">BeatYield</span>
-                <span className="hidden rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-zinc-400 sm:inline-block">
-                  Work / Heartbeat
-                </span>
-              </div>
-              <p className="text-[11px] text-zinc-400">
-                Cardiac-normalized strength (<code>lbs/beat</code>) &amp; Concept2 rowing (
-                <code>m/beat</code>)
-              </p>
-            </div>
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="relative flex h-2.5 w-2.5 shrink-0">
+              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60" />
+              <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-emerald-400" />
+            </span>
+            <span className="text-2xl font-black tracking-tight text-white truncate">Ergon</span>
+            <span className="hidden rounded-full border border-zinc-800 bg-zinc-900/60 px-3 py-0.5 text-xs font-medium text-zinc-400 sm:inline-block">
+              Conditioning Lab
+            </span>
           </div>
 
           {/* Primary Top-Bar Actions */}
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => {
-                setEmomDefaultTpl(
-                  strengthTemplateFilter === 'B' ? 'B' : 'A',
-                );
-                setEmomOpen(true);
-              }}
-              className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-bold uppercase tracking-wide text-zinc-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400"
+              disabled={syncingC2}
+              onClick={handleSyncButtonClick}
+              className="inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium text-zinc-300 transition hover:bg-zinc-900 hover:text-white disabled:opacity-50"
+              title={
+                settings.concept2Connected
+                  ? `Incremental fetch from Concept2 Logbook API${
+                      settings.concept2LastSyncedAt
+                        ? ` (last synced ${new Date(settings.concept2LastSyncedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })})`
+                        : ''
+                    }`
+                  : 'Connect Concept2 OAuth or import CSV'
+              }
             >
-              <Play className="h-3.5 w-3.5 fill-current" />
-              Start Strength Session
+              <RefreshCw
+                className={`h-4 w-4 text-cyan-400 ${syncingC2 ? 'animate-spin' : ''}`}
+              />
+              <span>Sync Concept2</span>
             </button>
-
-            <div className="inline-flex items-center rounded-xl border border-zinc-800 bg-zinc-900/80">
-              <button
-                type="button"
-                disabled={syncingC2}
-                onClick={handleSyncButtonClick}
-                className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-semibold text-zinc-200 transition hover:text-white disabled:opacity-50"
-                title={
-                  settings.concept2Connected
-                    ? 'Incremental fetch from Concept2 Logbook API'
-                    : 'Connect Concept2 OAuth or import CSV'
-                }
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 text-cyan-400 ${syncingC2 ? 'animate-spin' : ''}`}
-                />
-                <span>Sync Concept2</span>
-                {settings.concept2LastSyncedAt && (
-                  <span className="hidden font-mono text-[10px] text-zinc-400 xl:inline">
-                    •{' '}
-                    {new Date(settings.concept2LastSyncedAt).toLocaleDateString(undefined, {
-                      month: 'short',
-                      day: 'numeric',
-                    })}
-                  </span>
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => setConcept2ModalOpen(true)}
-                aria-label="Concept2 OAuth, CSV & Zone 2 settings"
-                title="Concept2 OAuth, CSV Import & Zone 2 Settings"
-                className="border-l border-zinc-800 px-2.5 py-2.5 text-zinc-400 hover:text-zinc-100"
-              >
-                <Settings className="h-3.5 w-3.5" />
-              </button>
-            </div>
 
             <button
               type="button"
               onClick={() => setConfigureOpen(true)}
-              className="inline-flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/80 px-3.5 py-2.5 text-xs font-semibold text-zinc-200 transition hover:border-zinc-700 hover:text-white"
+              className="inline-flex items-center rounded-full px-4 py-2 text-sm font-medium text-zinc-300 transition hover:bg-zinc-900 hover:text-white"
             >
-              <SlidersHorizontal className="h-3.5 w-3.5 text-emerald-400" />
-              Configure Workouts
+              Workouts
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setConcept2ModalOpen(true)}
+              aria-label="Concept2 OAuth, CSV & Zone 2 settings"
+              title="Concept2 OAuth, CSV Import & Zone 2 Settings"
+              className="rounded-full p-2.5 text-zinc-400 transition hover:bg-zinc-900 hover:text-white"
+            >
+              <Settings className="h-[18px] w-[18px]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setEmomDefaultTpl(strengthTemplateFilter === 'B' ? 'B' : 'A');
+                setEmomOpen(true);
+              }}
+              className="ml-1 inline-flex items-center gap-2 rounded-full bg-white px-5 py-2 text-sm font-bold text-zinc-950 shadow-sm transition hover:bg-emerald-300"
+            >
+              <Play className="h-3.5 w-3.5 fill-current" />
+              <span>Start Strength</span>
             </button>
           </div>
         </div>
 
         {bannerMsg && (
           <div
-            className={`border-t px-5 py-2 text-xs flex items-center justify-between ${
+            className={`border-t px-6 py-2.5 text-sm flex items-center justify-between ${
               bannerMsg.type === 'ok'
                 ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
                 : 'border-rose-500/30 bg-rose-500/10 text-rose-200'
@@ -345,7 +373,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setBannerMsg(null)}
-              className="text-zinc-400 hover:text-white"
+              className="text-xs font-medium text-zinc-400 hover:text-white"
             >
               Dismiss
             </button>
@@ -354,34 +382,39 @@ export function App() {
       </header>
 
       {/* Main 50% / 50% Vertically Split Desktop Dashboard */}
-      <main className="mx-auto grid w-full max-w-[1680px] flex-1 grid-cols-1 gap-5 p-5 lg:grid-cols-2">
+      <main className="mx-auto grid w-full max-w-[1680px] items-start grid-cols-1 gap-6 p-6 lg:grid-cols-2">
         {/* LEFT PANEL — STRENGTH (lbs / beat) */}
-        <section className="flex flex-col rounded-2xl border border-zinc-800/90 bg-zinc-900/25 p-5">
+        <section className="relative overflow-hidden flex flex-col rounded-3xl border border-zinc-800/80 bg-gradient-to-b from-zinc-900/70 via-zinc-950/90 to-zinc-950 p-6 shadow-[0_20px_50px_-24px_rgba(0,0,0,0.9)]">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-emerald-400/50 to-transparent"
+          />
+
           {/* Panel Header & Filters */}
-          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-zinc-800/80">
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                <Dumbbell className="h-4 w-4" />
+          <div className="space-y-4 pb-5 border-b border-zinc-800/75">
+            <div className="flex items-center gap-3.5">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                <Dumbbell className="h-5 w-5" />
               </div>
               <div>
-                <h2 className="text-sm font-bold tracking-tight text-white">
+                <h2 className="text-lg font-bold tracking-tight text-white">
                   Strength Efficiency
                 </h2>
-                <div className="text-[11px] text-zinc-400">
-                  EMOM Tonnage per Heartbeat (<code className="text-emerald-300">lbs / beat</code>)
+                <div className="text-sm text-zinc-400">
+                  EMOM tonnage per heartbeat (<code className="text-emerald-300 font-mono text-xs">lbs / beat</code>)
                 </div>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
               {/* Template Filter */}
-              <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-900/90 p-0.5 text-xs">
+              <div className="inline-flex rounded-xl border border-zinc-800 bg-zinc-900/80 p-1 text-[13px]">
                 {(['ALL', 'A', 'B'] as StrengthFilterTemplate[]).map((f) => (
                   <button
                     key={f}
                     type="button"
                     onClick={() => setStrengthTemplateFilter(f)}
-                    className={`rounded-md px-2.5 py-1 font-semibold transition ${
+                    className={`rounded-lg px-3 py-1 font-semibold transition ${
                       strengthTemplateFilter === f
                         ? 'bg-zinc-800 text-white shadow-sm'
                         : 'text-zinc-400 hover:text-zinc-200'
@@ -393,13 +426,13 @@ export function App() {
               </div>
 
               {/* Date Range Filter */}
-              <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-900/90 p-0.5 text-xs">
+              <div className="inline-flex rounded-xl border border-zinc-800 bg-zinc-900/80 p-1 text-xs">
                 {DATE_RANGES.map((dr) => (
                   <button
                     key={dr}
                     type="button"
                     onClick={() => setStrengthDateRange(dr)}
-                    className={`rounded-md px-2 py-1 font-mono text-[11px] font-semibold transition ${
+                    className={`rounded-lg px-2.5 py-1 font-mono font-semibold transition ${
                       strengthDateRange === dr
                         ? 'bg-zinc-800 text-emerald-300'
                         : 'text-zinc-400 hover:text-zinc-200'
@@ -413,7 +446,7 @@ export function App() {
           </div>
 
           {/* KPI Strip */}
-          <div className="mt-4">
+          <div className="mt-5">
             <KpiStrip
               kpi={strengthKpi}
               unit="lbs / beat"
@@ -423,45 +456,41 @@ export function App() {
           </div>
 
           {/* Legend when both A & B shown */}
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
             <div className="flex items-center gap-4">
               {(strengthTemplateFilter === 'ALL' || strengthTemplateFilter === 'A') && (
-                <span className="inline-flex items-center gap-1.5">
+                <span className="inline-flex items-center gap-1.5 font-medium">
                   <span className="h-2.5 w-2.5 rounded-full bg-emerald-400" />
                   Workout A
                 </span>
               )}
               {(strengthTemplateFilter === 'ALL' || strengthTemplateFilter === 'B') && (
-                <span className="inline-flex items-center gap-1.5">
+                <span className="inline-flex items-center gap-1.5 font-medium">
                   <span className="h-2.5 w-2.5 rounded-full bg-sky-400" />
                   Workout B
                 </span>
               )}
-              <span className="inline-flex items-center gap-1.5 text-[11px] text-zinc-500">
+              <span className="inline-flex items-center gap-1.5 text-zinc-500">
                 <span className="h-2.5 w-2.5 rounded-full border-2 border-amber-400 bg-zinc-950" />
-                Partial (Ended Early)
+                Partial
               </span>
             </div>
-            <span className="text-[11px] text-zinc-500">Click any point to inspect 1Hz HR</span>
+            <span className="text-xs text-zinc-500">Click any point for 1Hz HR</span>
           </div>
 
-          {/* Strength Time-Series Chart */}
-          <div className="mt-3 min-h-[340px] flex-1 rounded-xl border border-zinc-800/80 bg-zinc-950/70 p-4 flex flex-col">
+          {/* Strength Time-Series Chart (Compact) */}
+          <div className="mt-3 h-[215px] rounded-2xl border border-zinc-800/75 bg-zinc-950/85 p-4 flex flex-col">
             {strengthChartPoints.length === 0 ? (
-              <div className="flex flex-1 flex-col items-center justify-center text-center p-6">
-                <Dumbbell className="h-9 w-9 text-zinc-700" />
-                <div className="mt-3 text-sm font-semibold text-zinc-300">
+              <div className="flex flex-1 flex-col items-center justify-center text-center px-4">
+                <Dumbbell className="h-7 w-7 text-zinc-700" />
+                <div className="mt-2.5 text-sm font-semibold text-zinc-300">
                   No strength sessions recorded in this view
                 </div>
-                <p className="mt-1 max-w-sm text-xs text-zinc-500">
-                  Pair your Polar chest strap (or use Simulator Mode) to run Workout A or Workout B
-                  and start tracking <code>lbs / beat</code>.
-                </p>
-                <div className="mt-4 flex items-center gap-2.5">
+                <div className="mt-3.5 flex items-center gap-2.5">
                   <button
                     type="button"
                     onClick={() => setEmomOpen(true)}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-zinc-950 hover:bg-emerald-400"
+                    className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500 px-4 py-1.5 text-xs font-bold text-zinc-950 hover:bg-emerald-400"
                   >
                     <Play className="h-3.5 w-3.5 fill-current" />
                     Launch EMOM Runner
@@ -469,20 +498,20 @@ export function App() {
                   <button
                     type="button"
                     onClick={() => setConfigureOpen(true)}
-                    className="rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-300 hover:border-zinc-700"
+                    className="rounded-full border border-zinc-800 bg-zinc-900 px-4 py-1.5 text-xs font-medium text-zinc-300 hover:border-zinc-700"
                   >
                     Review Workout A &amp; B
                   </button>
                 </div>
               </div>
             ) : (
-              <div className="h-[340px] w-full flex-1">
+              <div className="h-full w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <LineChart
                     data={strengthChartPoints}
-                    margin={{ top: 12, right: 16, bottom: 8, left: 4 }}
+                    margin={{ top: 8, right: 12, bottom: 4, left: 0 }}
                   >
-                    <CartesianGrid stroke="#18181b" strokeDasharray="3 3" />
+                    <CartesianGrid stroke="#27272a" strokeOpacity={0.5} strokeDasharray="3 3" />
                     <XAxis
                       dataKey="ts"
                       type="number"
@@ -495,13 +524,13 @@ export function App() {
                         })
                       }
                       stroke="#71717a"
-                      fontSize={11}
-                      minTickGap={28}
+                      fontSize={12}
+                      minTickGap={30}
                     />
                     <YAxis
                       stroke="#71717a"
-                      fontSize={11}
-                      width={46}
+                      fontSize={12}
+                      width={48}
                       domain={['auto', 'auto']}
                       tickFormatter={(v) => Number(v).toFixed(1)}
                     />
@@ -515,9 +544,10 @@ export function App() {
                         strokeWidth={2.5}
                         connectNulls
                         isAnimationActive={false}
-                        dot={(props) => (
+                        dot={({ key, ...dotProps }: DotRenderProps & { key?: React.Key }) => (
                           <StrengthDot
-                            {...props}
+                            key={key}
+                            {...dotProps}
                             color="#34d399"
                             onSelect={(s) => setSelectedSession({ kind: 'strength', summary: s })}
                           />
@@ -534,9 +564,10 @@ export function App() {
                         strokeWidth={2.5}
                         connectNulls
                         isAnimationActive={false}
-                        dot={(props) => (
+                        dot={({ key, ...dotProps }: DotRenderProps & { key?: React.Key }) => (
                           <StrengthDot
-                            {...props}
+                            key={key}
+                            {...dotProps}
                             color="#38bdf8"
                             onSelect={(s) => setSelectedSession({ kind: 'strength', summary: s })}
                           />
@@ -549,26 +580,37 @@ export function App() {
               </div>
             )}
           </div>
+
+          {/* Past 3 Strength Workouts */}
+          <RecentWorkoutsSection
+            items={recentStrengthItems}
+            emptyLabel="No strength workouts logged yet"
+          />
         </section>
 
         {/* RIGHT PANEL — CARDIO (m / beat) */}
-        <section className="flex flex-col rounded-2xl border border-zinc-800/90 bg-zinc-900/25 p-5">
+        <section className="relative overflow-hidden flex flex-col rounded-3xl border border-zinc-800/80 bg-gradient-to-b from-zinc-900/70 via-zinc-950/90 to-zinc-950 p-6 shadow-[0_20px_50px_-24px_rgba(0,0,0,0.9)]">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-cyan-400/50 to-transparent"
+          />
+
           {/* Panel Header & Filters */}
-          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-zinc-800/80">
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-cyan-500/15 text-cyan-400 border border-cyan-500/30">
-                <Waves className="h-4 w-4" />
+          <div className="space-y-4 pb-5 border-b border-zinc-800/75">
+            <div className="flex items-center gap-3.5">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-cyan-500/15 text-cyan-400 border border-cyan-500/30">
+                <Waves className="h-5 w-5" />
               </div>
               <div>
-                <h2 className="text-sm font-bold tracking-tight text-white">
-                  Cardio Efficiency (Concept2 RowErg)
+                <h2 className="text-lg font-bold tracking-tight text-white">
+                  Cardio Efficiency
                 </h2>
-                <div className="flex items-center gap-2 text-[11px] text-zinc-400">
+                <div className="flex flex-wrap items-center gap-2 text-sm text-zinc-400">
                   <span>
-                    Meters Rowed per Heartbeat (<code className="text-cyan-300">m / beat</code>)
+                    Concept2 RowErg (<code className="text-cyan-300 font-mono text-xs">m / beat</code>)
                   </span>
                   {settings.skippedNoHrCount > 0 && (
-                    <span className="text-zinc-500">
+                    <span className="text-xs text-zinc-500">
                       • {settings.skippedNoHrCount} skipped (no HR)
                     </span>
                   )}
@@ -576,67 +618,69 @@ export function App() {
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {/* Steady State vs Intervals */}
-              <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-900/90 p-0.5 text-xs">
-                {(
-                  [
-                    ['ALL', 'All'],
-                    ['steady_state', 'Steady'],
-                    ['intervals', 'Intervals'],
-                  ] as Array<[CardioCategoryFilter, string]>
-                ).map(([val, label]) => (
-                  <button
-                    key={val}
-                    type="button"
-                    disabled={zone2Only && val === 'intervals'}
-                    onClick={() => setCardioCategoryFilter(val)}
-                    className={`rounded-md px-2 py-1 font-semibold transition disabled:opacity-30 ${
-                      cardioCategoryFilter === val && !zone2Only
-                        ? 'bg-zinc-800 text-white'
-                        : 'text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Steady State vs Intervals */}
+                <div className="inline-flex rounded-xl border border-zinc-800 bg-zinc-900/80 p-1 text-[13px]">
+                  {(
+                    [
+                      ['ALL', 'All'],
+                      ['steady_state', 'Steady'],
+                      ['intervals', 'Intervals'],
+                    ] as Array<[CardioCategoryFilter, string]>
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      disabled={zone2Only && val === 'intervals'}
+                      onClick={() => setCardioCategoryFilter(val)}
+                      className={`rounded-lg px-2.5 py-1 font-semibold transition disabled:opacity-30 ${
+                        cardioCategoryFilter === val && !zone2Only
+                          ? 'bg-zinc-800 text-white'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Zone 2 Only Toggle */}
+                <button
+                  type="button"
+                  onClick={() => setZone2Only((v) => !v)}
+                  title={`Steady State sessions with Avg HR ≤ ${settings.maxZone2Hr} BPM`}
+                  className={`rounded-xl border px-3 py-1.5 text-[13px] font-semibold transition ${
+                    zone2Only
+                      ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-300'
+                      : 'border-zinc-800 bg-zinc-900/80 text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  Zone 2 ≤{settings.maxZone2Hr}
+                </button>
+
+                {/* Duration Bucket */}
+                <select
+                  aria-label="Filter cardio duration bucket"
+                  value={cardioDurationFilter}
+                  onChange={(e) => setCardioDurationFilter(e.target.value as CardioDurationBucket)}
+                  className="rounded-xl border border-zinc-800 bg-zinc-900/80 px-2.5 py-1.5 text-[13px] font-medium text-zinc-300"
+                >
+                  <option value="ALL">Any Duration</option>
+                  <option value="UNDER_20M">&lt; 20 min</option>
+                  <option value="20M_TO_45M">20–45 min</option>
+                  <option value="OVER_45M">45+ min</option>
+                </select>
               </div>
 
-              {/* Zone 2 Only Toggle */}
-              <button
-                type="button"
-                onClick={() => setZone2Only((v) => !v)}
-                title={`Steady State sessions with Avg HR ≤ ${settings.maxZone2Hr} BPM`}
-                className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
-                  zone2Only
-                    ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-300'
-                    : 'border-zinc-800 bg-zinc-900/90 text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                Zone 2 (≤{settings.maxZone2Hr})
-              </button>
-
-              {/* Duration Bucket */}
-              <select
-                aria-label="Filter cardio duration bucket"
-                value={cardioDurationFilter}
-                onChange={(e) => setCardioDurationFilter(e.target.value as CardioDurationBucket)}
-                className="rounded-lg border border-zinc-800 bg-zinc-900/90 px-2 py-1 text-xs font-medium text-zinc-300"
-              >
-                <option value="ALL">Any Duration</option>
-                <option value="UNDER_20M">&lt; 20 min</option>
-                <option value="20M_TO_45M">20–45 min</option>
-                <option value="OVER_45M">45+ min</option>
-              </select>
-
               {/* Date Range */}
-              <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-900/90 p-0.5 text-xs">
+              <div className="inline-flex rounded-xl border border-zinc-800 bg-zinc-900/80 p-1 text-xs">
                 {DATE_RANGES.map((dr) => (
                   <button
                     key={dr}
                     type="button"
                     onClick={() => setCardioDateRange(dr)}
-                    className={`rounded-md px-2 py-1 font-mono text-[11px] font-semibold transition ${
+                    className={`rounded-lg px-2.5 py-1 font-mono font-semibold transition ${
                       cardioDateRange === dr
                         ? 'bg-zinc-800 text-cyan-300'
                         : 'text-zinc-400 hover:text-zinc-200'
@@ -650,7 +694,7 @@ export function App() {
           </div>
 
           {/* KPI Strip */}
-          <div className="mt-4">
+          <div className="mt-5">
             <KpiStrip
               kpi={cardioKpi}
               unit="m / beat"
@@ -660,37 +704,33 @@ export function App() {
           </div>
 
           {/* Cardio Legend */}
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
             <div className="flex items-center gap-4">
-              <span className="inline-flex items-center gap-1.5">
+              <span className="inline-flex items-center gap-1.5 font-medium">
                 <span className="h-2.5 w-2.5 rounded-full bg-cyan-400" />
                 Steady State
               </span>
-              <span className="inline-flex items-center gap-1.5">
+              <span className="inline-flex items-center gap-1.5 font-medium">
                 <span className="h-2.5 w-2.5 rounded-full bg-violet-400" />
                 Intervals
               </span>
             </div>
-            <span className="text-[11px] text-zinc-500">Click any point to inspect details</span>
+            <span className="text-xs text-zinc-500">Click any point for details</span>
           </div>
 
-          {/* Cardio Time-Series Chart */}
-          <div className="mt-3 min-h-[340px] flex-1 rounded-xl border border-zinc-800/80 bg-zinc-950/70 p-4 flex flex-col">
+          {/* Cardio Time-Series Chart (Compact) */}
+          <div className="mt-3 h-[215px] rounded-2xl border border-zinc-800/75 bg-zinc-950/85 p-4 flex flex-col">
             {cardioChartPoints.length === 0 ? (
-              <div className="flex flex-1 flex-col items-center justify-center text-center p-6">
-                <Waves className="h-9 w-9 text-zinc-700" />
-                <div className="mt-3 text-sm font-semibold text-zinc-300">
+              <div className="flex flex-1 flex-col items-center justify-center text-center px-4">
+                <Waves className="h-7 w-7 text-zinc-700" />
+                <div className="mt-2.5 text-sm font-semibold text-zinc-300">
                   No Concept2 RowErg workouts in this view
                 </div>
-                <p className="mt-1 max-w-sm text-xs text-zinc-500">
-                  Connect your Concept2 Online Logbook via OAuth 2.0 or import a season CSV export
-                  to track <code>m / beat</code> efficiency.
-                </p>
-                <div className="mt-4 flex items-center gap-2.5">
+                <div className="mt-3.5 flex items-center gap-2.5">
                   <button
                     type="button"
                     onClick={() => setConcept2ModalOpen(true)}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-500 px-4 py-2 text-xs font-bold text-zinc-950 hover:bg-cyan-400"
+                    className="inline-flex items-center gap-1.5 rounded-full bg-cyan-500 px-4 py-1.5 text-xs font-bold text-zinc-950 hover:bg-cyan-400"
                   >
                     <Upload className="h-3.5 w-3.5" />
                     Connect Concept2 / Import CSV
@@ -698,13 +738,13 @@ export function App() {
                 </div>
               </div>
             ) : (
-              <div className="h-[340px] w-full flex-1">
+              <div className="h-full w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <LineChart
                     data={cardioChartPoints}
-                    margin={{ top: 12, right: 16, bottom: 8, left: 4 }}
+                    margin={{ top: 8, right: 12, bottom: 4, left: 0 }}
                   >
-                    <CartesianGrid stroke="#18181b" strokeDasharray="3 3" />
+                    <CartesianGrid stroke="#27272a" strokeOpacity={0.5} strokeDasharray="3 3" />
                     <XAxis
                       dataKey="ts"
                       type="number"
@@ -717,13 +757,13 @@ export function App() {
                         })
                       }
                       stroke="#71717a"
-                      fontSize={11}
-                      minTickGap={28}
+                      fontSize={12}
+                      minTickGap={30}
                     />
                     <YAxis
                       stroke="#71717a"
-                      fontSize={11}
-                      width={46}
+                      fontSize={12}
+                      width={48}
                       domain={['auto', 'auto']}
                       tickFormatter={(v) => Number(v).toFixed(2)}
                     />
@@ -735,9 +775,10 @@ export function App() {
                       stroke="#22d3ee"
                       strokeWidth={2.5}
                       isAnimationActive={false}
-                      dot={(props) => (
+                      dot={({ key, ...dotProps }: CardioDotProps & { key?: React.Key }) => (
                         <CardioDot
-                          {...props}
+                          key={key}
+                          {...dotProps}
                           onSelect={(s) => setSelectedSession({ kind: 'cardio', summary: s })}
                         />
                       )}
@@ -748,6 +789,12 @@ export function App() {
               </div>
             )}
           </div>
+
+          {/* Past 3 Cardio Workouts */}
+          <RecentWorkoutsSection
+            items={recentCardioItems}
+            emptyLabel="No Concept2 workouts synced yet"
+          />
         </section>
       </main>
 
@@ -801,6 +848,62 @@ export function App() {
           setCardioSessions((prev) => prev.filter((s) => s.id !== id));
         }}
       />
+    </div>
+  );
+}
+
+// Recent 3 Workouts Section (<short desc of workout>....<days ago>)
+
+interface RecentWorkoutRow {
+  id: number;
+  desc: string;
+  daysAgo: string;
+  dotColor: string;
+  onClick: () => void;
+}
+
+function RecentWorkoutsSection({
+  items,
+  emptyLabel,
+}: {
+  items: RecentWorkoutRow[];
+  emptyLabel: string;
+}) {
+  return (
+    <div className="mt-4 rounded-2xl border border-zinc-800/75 bg-zinc-900/35 px-4 py-3.5">
+      <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-zinc-400">
+        Past 3 Workouts
+      </div>
+      {items.length === 0 ? (
+        <div className="py-1 text-sm text-zinc-500">{emptyLabel}</div>
+      ) : (
+        <ul className="space-y-1">
+          {items.map((item) => (
+            <li key={item.id}>
+              <button
+                type="button"
+                onClick={item.onClick}
+                className="group flex w-full items-baseline gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition hover:bg-zinc-800/60"
+              >
+                <span
+                  aria-hidden="true"
+                  className={`h-2 w-2 shrink-0 self-center rounded-full ${item.dotColor}`}
+                />
+                <span className="min-w-0 shrink truncate font-medium text-zinc-200 group-hover:text-white">
+                  {item.desc}
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="min-w-[1.5rem] flex-1 border-b border-dotted border-zinc-700/90 group-hover:border-zinc-500 -translate-y-0.5"
+                />
+                <span className="shrink-0 font-mono text-[13px] tabular-nums text-zinc-400 group-hover:text-zinc-100">
+                  {item.daysAgo}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
@@ -873,22 +976,22 @@ function StrengthChartTooltip({
   if (!active || !payload || payload.length === 0) return null;
   const s = payload[0].payload.session;
   return (
-    <div className="rounded-xl border border-zinc-700 bg-zinc-950/95 p-3.5 text-xs shadow-xl">
+    <div className="rounded-xl border border-zinc-700 bg-zinc-950/95 p-4 text-sm shadow-2xl">
       <div className="flex items-center justify-between gap-4">
         <span className="font-bold text-white">{s.templateNameSnapshot}</span>
         {s.isPartial && (
-          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+          <span className="rounded bg-amber-500/20 px-2 py-0.5 text-xs font-bold text-amber-300">
             PARTIAL
           </span>
         )}
       </div>
-      <div className="mt-0.5 text-[11px] text-zinc-400">
+      <div className="mt-0.5 text-xs text-zinc-400">
         {new Date(s.startedAt).toLocaleString(undefined, {
           dateStyle: 'medium',
           timeStyle: 'short',
         })}
       </div>
-      <div className="mt-2.5 grid grid-cols-2 gap-x-5 gap-y-1 border-t border-zinc-800 pt-2">
+      <div className="mt-3 grid grid-cols-2 gap-x-6 gap-y-1.5 border-t border-zinc-800 pt-2.5 text-[13px]">
         <span className="text-zinc-400">Yield:</span>
         <span className="text-right font-mono font-bold text-emerald-400">
           {s.yieldLbsPerBeat.toFixed(3)} lbs/beat
@@ -922,22 +1025,22 @@ function CardioChartTooltip({
   if (!active || !payload || payload.length === 0) return null;
   const s = payload[0].payload.session;
   return (
-    <div className="rounded-xl border border-zinc-700 bg-zinc-950/95 p-3.5 text-xs shadow-xl">
+    <div className="rounded-xl border border-zinc-700 bg-zinc-950/95 p-4 text-sm shadow-2xl">
       <div className="flex items-center justify-between gap-4">
         <span className="font-bold text-white">
           {s.workDistanceM.toLocaleString()}m ({s.workoutType})
         </span>
-        <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-300">
+        <span className="rounded bg-zinc-800 px-2 py-0.5 text-xs font-semibold text-cyan-300">
           {s.category === 'intervals' ? 'Intervals' : 'Steady'}
         </span>
       </div>
-      <div className="mt-0.5 text-[11px] text-zinc-400">
+      <div className="mt-0.5 text-xs text-zinc-400">
         {new Date(s.performedAt).toLocaleString(undefined, {
           dateStyle: 'medium',
           timeStyle: 'short',
         })}
       </div>
-      <div className="mt-2.5 grid grid-cols-2 gap-x-5 gap-y-1 border-t border-zinc-800 pt-2">
+      <div className="mt-3 grid grid-cols-2 gap-x-6 gap-y-1.5 border-t border-zinc-800 pt-2.5 text-[13px]">
         <span className="text-zinc-400">Yield:</span>
         <span className="text-right font-mono font-bold text-cyan-400">
           {s.yieldMPerBeat?.toFixed(3)} m/beat

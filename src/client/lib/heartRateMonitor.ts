@@ -86,7 +86,7 @@ export class HeartRateController {
       this.callbacks.onStatusChange(
         'disconnected',
         null,
-        'Web Bluetooth is unavailable. Open BeatYield in desktop Chrome or Edge on http://localhost.',
+        'Web Bluetooth is unavailable. Open Ergon in desktop Chrome or Edge on http://localhost.',
       );
       return;
     }

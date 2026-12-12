@@ -7,12 +7,15 @@ import {
   computeCardioKpi,
   computeStrengthKpi,
   filterCardioSessions,
+  formatDaysAgo,
+  formatShortCardioDesc,
+  formatShortStrengthDesc,
   integrateHeartRateSamples,
 } from '../shared/metrics.ts';
 import type { StrengthSessionSummary } from '../shared/types.ts';
 import { createApiApp } from '../server/app.ts';
 import { mapConcept2ApiResult, parseConcept2Csv } from '../server/concept2.ts';
-import { BeatYieldRepository } from '../server/db.ts';
+import { ErgonRepository } from '../server/db.ts';
 
 describe('Polar BLE 0x2A37 Heart Rate Measurement parser', () => {
   it('parses 8-bit BPM with Polar RR intervals (1/1024s units) and sensor contact', () => {
@@ -186,11 +189,57 @@ describe('Concept2 API mapper, CSV parser, and Zone 2 cardio filters', () => {
     expect(rows[1].category).toBe('intervals');
     expect(rows[2].missingHr).toBe(true);
   });
+
+  it('formats relative days ago and short recent workout summaries cleanly', () => {
+    const now = new Date('2026-12-11T15:00:00').getTime();
+    expect(formatDaysAgo('2026-12-11T08:00:00', now)).toBe('today');
+    expect(formatDaysAgo('2026-12-10T21:30:00', now)).toBe('1 day ago');
+    expect(formatDaysAgo('2026-12-07T09:00:00', now)).toBe('4 days ago');
+
+    const strengthDesc = formatShortStrengthDesc({
+      id: 1,
+      templateId: 'A',
+      templateNameSnapshot: 'Workout A — Swings, Pushups & Press',
+      startedAt: '2026-12-10T15:00:00Z',
+      endedAt: '2026-12-10T15:20:00Z',
+      wallDurationSeconds: 1200,
+      plannedRounds: 20,
+      completedRounds: 20,
+      totalTonnageLbs: 10300,
+      avgHr: 135,
+      totalHeartbeats: 2700,
+      yieldLbsPerBeat: 3.815,
+      isPartial: false,
+      isSimulated: false,
+      bleDropoutSeconds: 0,
+      notes: '',
+    });
+    expect(strengthDesc).toBe('Workout A — Swings, Pushups & Press · 10,300 lbs · 3.81 lbs/beat');
+
+    const cardioDesc = formatShortCardioDesc({
+      id: 2,
+      concept2ResultId: '1001',
+      performedAt: '2026-12-08T08:00:00Z',
+      workoutType: 'FixedTimeSplits',
+      category: 'steady_state',
+      workDistanceM: 7200,
+      workTimeTenths: 18000,
+      restTimeTenths: 0,
+      avgHr: 138,
+      maxHr: 145,
+      totalHeartbeats: 4140,
+      yieldMPerBeat: 1.739,
+      missingHr: false,
+      source: 'csv',
+      notes: '',
+    });
+    expect(cardioDesc).toBe('7,200m Steady (30:00) · 1.74 m/beat');
+  });
 });
 
 describe('SQLite Repository & Hono API end-to-end integration', () => {
   it('seeds Workout A/B, preserves immutable session snapshots on template edit, and syncs Concept2', async () => {
-    const repo = new BeatYieldRepository(':memory:');
+    const repo = new ErgonRepository(':memory:');
     const mockFetch: typeof fetch = async (input) => {
       const url = String(input);
       if (url.includes('/api/users/me/results')) {

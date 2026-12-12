@@ -3,10 +3,10 @@ import path from 'node:path';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { createApiApp } from './app.ts';
-import { BeatYieldRepository } from './db.ts';
+import { ErgonRepository } from './db.ts';
 
 const PORT = Number(process.env.PORT || 3001);
-const repo = new BeatYieldRepository();
+const repo = new ErgonRepository();
 const app = createApiApp(repo);
 
 if (process.env.NODE_ENV === 'production') {
@@ -27,6 +27,6 @@ serve(
     hostname: '127.0.0.1',
   },
   (info) => {
-    console.log(`[BeatYield API] Listening on http://127.0.0.1:${info.port}`);
+    console.log(`[Ergon API] Listening on http://127.0.0.1:${info.port}`);
   },
 );

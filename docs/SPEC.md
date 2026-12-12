@@ -1,12 +1,12 @@
-# BeatYield — Finalized Product & Technical Specification
+# Ergon — Finalized Product & Technical Specification
 
-This specification merges the original **BeatYield PRD** with all architectural, mathematical, and UX decisions resolved during design review.
+This specification merges the original **Ergon PRD** with all architectural, mathematical, and UX decisions resolved during design review.
 
 ---
 
 ## 1. Product Overview & North-Star Metrics
 
-**BeatYield** is a local-first desktop web application that tracks physical conditioning efficiency across strength and rowing by normalizing mechanical output against cardiac cost (**work performed per heartbeat**).
+**Ergon** is a local-first desktop web application that tracks physical conditioning efficiency across strength and rowing by normalizing mechanical output against cardiac cost (**work performed per heartbeat**).
 
 ### 1.1 Strength Efficiency (`lbs / beat`)
 $$\text{Strength Yield} = \frac{\text{Completed Tonnage (lbs)}}{\text{Total Wall-Clock Heartbeats}}$$
@@ -30,14 +30,14 @@ $$\text{Cardio Yield} = \frac{\text{Work Distance (m)}}{\text{Avg Work HR (bpm)}
 flowchart LR
   Polar["Polar H9/H10 Strap"] -- "Web Bluetooth GATT (0x180D / 0x2A37)" --> SPA["Vite + React + TS Client (localhost)"]
   SPA -- "REST /api/*" --> API["Local Node API (Hono/Express)"]
-  API -- "SQLite" --> DB[("data/beatyield.db (Gitignored SQLite)")]
+  API -- "SQLite" --> DB[("data/ergon.db (Gitignored SQLite)")]
   API -- "OAuth 2.0 (results:read)" --> C2["Concept2 Logbook API"]
 ```
 
 - **Frontend:** Vite + React + TypeScript + Tailwind CSS + Recharts.
 - **Visual Theme:** High-contrast dark athletic HUD optimized for across-the-room readability (6–10 ft viewing distance during EMOM lifts).
 - **Backend:** Lightweight local Node.js server (Hono) proxying Concept2 OAuth2/API calls and persisting data locally.
-- **Database:** Local SQLite file (`data/beatyield.db`, excluded via `.gitignore` so personal HR data and OAuth tokens are never committed).
+- **Database:** Local SQLite file (`data/ergon.db`, excluded via `.gitignore` so personal HR data and OAuth tokens are never committed).
 - **Browser Target:** Desktop Chromium (Chrome or Edge on macOS/Windows) on `http://localhost` for Web Bluetooth, Web Audio, and Screen Wake Lock APIs.
 
 ---

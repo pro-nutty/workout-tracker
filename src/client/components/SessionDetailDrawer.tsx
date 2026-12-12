@@ -192,12 +192,12 @@ export function SessionDetailDrawer({
                   </span>
                 )}
               </div>
-              <h1 id="session-drawer-title" className="mt-1.5 text-base font-semibold text-white">
+              <h1 id="session-drawer-title" className="mt-1.5 text-lg font-bold text-white">
                 {target.kind === 'strength'
                   ? target.summary.templateNameSnapshot
                   : `${target.summary.workDistanceM.toLocaleString()}m Row (${target.summary.workoutType})`}
               </h1>
-              <div className="mt-0.5 text-xs text-zinc-400">
+              <div className="mt-0.5 text-sm text-zinc-400">
                 {new Date(
                   target.kind === 'strength'
                     ? target.summary.startedAt
@@ -224,28 +224,28 @@ export function SessionDetailDrawer({
             {target.kind === 'strength' ? (
               <>
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                  <div className="col-span-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
+                  <div className="col-span-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4">
+                    <div className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
                       Strength Efficiency
                     </div>
                     <div className="mt-1 font-mono text-3xl font-extrabold tabular-nums text-emerald-300">
                       {target.summary.yieldLbsPerBeat.toFixed(3)}{' '}
-                      <span className="text-xs font-normal">lbs/beat</span>
+                      <span className="text-sm font-normal">lbs/beat</span>
                     </div>
                   </div>
-                  <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3.5">
-                    <div className="text-[11px] uppercase text-zinc-400">Tonnage</div>
-                    <div className="mt-1 font-mono text-lg font-bold text-zinc-100">
+                  <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
+                    <div className="text-xs uppercase text-zinc-400">Tonnage</div>
+                    <div className="mt-1 font-mono text-xl font-bold text-zinc-100">
                       {Math.round(target.summary.totalTonnageLbs).toLocaleString()} lb
                     </div>
                   </div>
-                  <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3.5">
-                    <div className="text-[11px] uppercase text-zinc-400">Avg HR / Beats</div>
-                    <div className="mt-1 font-mono text-lg font-bold text-zinc-100">
+                  <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
+                    <div className="text-xs uppercase text-zinc-400">Avg HR / Beats</div>
+                    <div className="mt-1 font-mono text-xl font-bold text-zinc-100">
                       {target.summary.avgHr.toFixed(1)}{' '}
                       <span className="text-xs font-normal text-zinc-400">bpm</span>
                     </div>
-                    <div className="font-mono text-[11px] text-zinc-400">
+                    <div className="font-mono text-xs text-zinc-400">
                       {Math.round(target.summary.totalHeartbeats).toLocaleString()} beats •{' '}
                       {formatDuration(target.summary.wallDurationSeconds)}
                     </div>
@@ -291,14 +291,14 @@ export function SessionDetailDrawer({
                             dataKey="elapsedSecond"
                             tickFormatter={(s) => formatDuration(Number(s))}
                             stroke="#71717a"
-                            fontSize={11}
+                            fontSize={12}
                             minTickGap={35}
                           />
                           <YAxis
                             domain={['dataMin - 5', 'dataMax + 5']}
                             stroke="#71717a"
-                            fontSize={11}
-                            width={36}
+                            fontSize={12}
+                            width={40}
                           />
                           <Tooltip
                             contentStyle={{
@@ -332,7 +332,7 @@ export function SessionDetailDrawer({
                     <div className="border-b border-zinc-800 px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-zinc-300">
                       Movement Volume Summary
                     </div>
-                    <table className="w-full text-left text-xs">
+                    <table className="w-full text-left text-sm">
                       <thead className="bg-zinc-900/80 text-zinc-400">
                         <tr>
                           <th className="px-4 py-2">Movement</th>

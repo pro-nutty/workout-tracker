@@ -12,10 +12,10 @@ import {
   parseConcept2Csv,
   syncConcept2Workouts,
 } from './concept2.ts';
-import type { BeatYieldRepository } from './db.ts';
+import type { ErgonRepository } from './db.ts';
 
 export function createApiApp(
-  repo: BeatYieldRepository,
+  repo: ErgonRepository,
   opts?: { fetchImpl?: typeof fetch },
 ): Hono {
   const app = new Hono();
@@ -56,7 +56,7 @@ export function createApiApp(
   app.put('/api/templates/:id', async (c) => {
     const id = c.req.param('id');
     if (id !== 'A' && id !== 'B') {
-      return c.json({ error: 'BeatYield strictly supports only templates A and B.' }, 400);
+      return c.json({ error: 'Ergon strictly supports only templates A and B.' }, 400);
     }
     const body = await c.req.json();
     const parsed = UpdateWorkoutTemplateSchema.safeParse(body);

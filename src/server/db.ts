@@ -55,10 +55,10 @@ export interface UpsertCardioSessionInput {
   rawJson: string | null;
 }
 
-export class BeatYieldRepository {
+export class ErgonRepository {
   readonly db: DatabaseSync;
 
-  constructor(dbPath: string = path.resolve(process.cwd(), 'data', 'beatyield.db')) {
+  constructor(dbPath: string = path.resolve(process.cwd(), 'data', 'ergon.db')) {
     if (dbPath !== ':memory:') {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     }

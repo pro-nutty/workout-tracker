@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { calculateCardioYield, classifyConcept2WorkoutType } from '../shared/metrics.ts';
-import type { BeatYieldRepository, UpsertCardioSessionInput } from './db.ts';
+import type { ErgonRepository, UpsertCardioSessionInput } from './db.ts';
 
 export interface Concept2ApiResult {
   id: number | string;
@@ -50,7 +50,7 @@ export function buildConcept2AuthorizeUrl(params: {
 export async function exchangeConcept2Code(params: {
   code: string;
   redirectUri: string;
-  repo: BeatYieldRepository;
+  repo: ErgonRepository;
   fetchImpl?: typeof fetch;
 }): Promise<void> {
   const fetchFn = params.fetchImpl ?? fetch;
@@ -96,7 +96,7 @@ export async function exchangeConcept2Code(params: {
 }
 
 async function getValidConcept2AccessToken(
-  repo: BeatYieldRepository,
+  repo: ErgonRepository,
   fetchFn: typeof fetch,
 ): Promise<{ accessToken: string; baseUrl: string }> {
   const settings = repo.getInternalSettings();
@@ -211,7 +211,7 @@ export function mapConcept2ApiResult(item: Concept2ApiResult): UpsertCardioSessi
 }
 
 export async function syncConcept2Workouts(params: {
-  repo: BeatYieldRepository;
+  repo: ErgonRepository;
   fullBackfill?: boolean;
   fetchImpl?: typeof fetch;
 }): Promise<{

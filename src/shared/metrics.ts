@@ -401,3 +401,36 @@ export function formatDuration(totalSeconds: number): string {
   }
   return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
 }
+
+/**
+ * Formats an ISO timestamp into a concise relative calendar-day label ("today", "1 day ago", "N days ago").
+ */
+export function formatDaysAgo(isoDate: string, nowMs: number = Date.now()): string {
+  const target = new Date(isoDate);
+  const now = new Date(nowMs);
+  const startOfTarget = new Date(
+    target.getFullYear(),
+    target.getMonth(),
+    target.getDate(),
+  ).getTime();
+  const startOfNow = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const diffDays = Math.max(0, Math.round((startOfNow - startOfTarget) / 86_400_000));
+  if (diffDays === 0) return 'today';
+  if (diffDays === 1) return '1 day ago';
+  return `${diffDays} days ago`;
+}
+
+export function formatShortStrengthDesc(session: StrengthSessionSummary): string {
+  const partialTag = session.isPartial ? ' (Partial)' : '';
+  const tonnage = `${Math.round(session.totalTonnageLbs).toLocaleString()} lbs`;
+  const yieldStr = `${session.yieldLbsPerBeat.toFixed(2)} lbs/beat`;
+  return `${session.templateNameSnapshot}${partialTag} · ${tonnage} · ${yieldStr}`;
+}
+
+export function formatShortCardioDesc(session: CardioSessionSummary): string {
+  const kind = session.category === 'intervals' ? 'Intervals' : 'Steady';
+  const duration = formatDuration(Math.round(session.workTimeTenths / 10));
+  const yieldStr =
+    session.yieldMPerBeat !== null ? ` · ${session.yieldMPerBeat.toFixed(2)} m/beat` : '';
+  return `${session.workDistanceM.toLocaleString()}m ${kind} (${duration})${yieldStr}`;
+}
