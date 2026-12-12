@@ -81,7 +81,23 @@ export function ActivityRibbon({
     setHovered({ row, day, anchorX: clampedX, anchorTop });
   };
 
-  const handleCellClick = (row: ActivityRowKind, day: ActivityDayCell) => {
+  const handleFocusCell = (
+    row: ActivityRowKind,
+    day: ActivityDayCell,
+    el: HTMLElement,
+  ) => {
+    if (el.matches(':focus-visible')) {
+      handleEnterCell(row, day, el);
+    }
+  };
+
+  const handleCellClick = (
+    row: ActivityRowKind,
+    day: ActivityDayCell,
+    el: HTMLButtonElement,
+  ) => {
+    setHovered(null);
+    el.blur();
     if (row === 'strength' && day.strength.length > 0) {
       onSelectSession({ kind: 'strength', summary: day.strength[0] });
     } else if (row === 'cardio' && day.cardio.length > 0) {
@@ -235,8 +251,9 @@ export function ActivityRibbon({
                         key={day.dateKey}
                         type="button"
                         onMouseEnter={(e) => handleEnterCell('strength', day, e.currentTarget)}
-                        onFocus={(e) => handleEnterCell('strength', day, e.currentTarget)}
-                        onClick={() => handleCellClick('strength', day)}
+                        onFocus={(e) => handleFocusCell('strength', day, e.currentTarget)}
+                        onBlur={() => setHovered(null)}
+                        onClick={(e) => handleCellClick('strength', day, e.currentTarget)}
                         aria-label={`${day.shortDateLabel}, Strength: ${
                           filled
                             ? day.strength.map(formatShortStrengthDesc).join('; ')
@@ -292,8 +309,9 @@ export function ActivityRibbon({
                         key={day.dateKey}
                         type="button"
                         onMouseEnter={(e) => handleEnterCell('cardio', day, e.currentTarget)}
-                        onFocus={(e) => handleEnterCell('cardio', day, e.currentTarget)}
-                        onClick={() => handleCellClick('cardio', day)}
+                        onFocus={(e) => handleFocusCell('cardio', day, e.currentTarget)}
+                        onBlur={() => setHovered(null)}
+                        onClick={(e) => handleCellClick('cardio', day, e.currentTarget)}
                         aria-label={`${day.shortDateLabel}, Cardio: ${
                           filled
                             ? day.cardio.map(formatShortCardioDesc).join('; ')
@@ -350,8 +368,9 @@ export function ActivityRibbon({
                         key={day.dateKey}
                         type="button"
                         onMouseEnter={(e) => handleEnterCell('mind', day, e.currentTarget)}
-                        onFocus={(e) => handleEnterCell('mind', day, e.currentTarget)}
-                        onClick={() => handleCellClick('mind', day)}
+                        onFocus={(e) => handleFocusCell('mind', day, e.currentTarget)}
+                        onBlur={() => setHovered(null)}
+                        onClick={(e) => handleCellClick('mind', day, e.currentTarget)}
                         aria-label={`${day.shortDateLabel}, Mind & Breath: ${
                           filled
                             ? day.mind.map(formatShortMindDesc).join('; ')
