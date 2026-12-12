@@ -17,13 +17,12 @@ This specification merges the original **Ergon PRD** with all architectural, mat
 \text{Strength Yield} = \frac{\text{Completed Tonnage (lbs)}}{\text{Total Wall-Clock Heartbeats}}
 ```
 
+```math
+\text{Total Beats} = \sum_{t=1}^{T} \frac{\text{BPM}_t}{60}
+```
+
 - **Completed Tonnage (`lbs`):** Sum of $\text{load}_{\text{lbs}} \times \text{completed reps}$ across all rounds in the session.
-- **Total Wall-Clock Heartbeats:** Integrated from 1Hz live BLE Heart Rate from `Start` to session completion (`End` or `End Early`):
-
-  ```math
-  \text{Total Beats} = \sum_{t=1}^{T_{\text{wall}}} \frac{\text{BPM}_t}{60}
-  ```
-
+- **Total Wall-Clock Heartbeats:** Integrated from 1Hz live BLE Heart Rate from `Start` to session completion (`End` or `End Early`) across all $T$ elapsed wall-clock seconds.
 - **Pause Rule:** Pressing `Pause` freezes the EMOM interval timer, **not** heartbeat accumulation. Wall-clock cardiac cost continues counting while paused so mid-session rest cannot artificially inflate `lbs / beat`.
 - **Early Termination Rule:** Pressing `End Early` saves completed tonnage and heartbeats accumulated up to termination, and marks the session **`Partial`**.
 
