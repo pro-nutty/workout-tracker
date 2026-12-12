@@ -8,14 +8,19 @@ import {
   Heart,
   Pause,
   Play,
-  RotateCcw,
-  SkipForward,
   Square,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
-import { Line, LineChart, ResponsiveContainer, YAxis } from 'recharts';
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import {
   BLE_DROPOUT_WARNING_SECONDS,
   calculateStrengthYield,
@@ -66,7 +71,7 @@ export function LiveEmomModal({
   const [deviceName, setDeviceName] = useState<string | null>(null);
   const [bleError, setBleError] = useState<string | null>(null);
   const [liveBpm, setLiveBpm] = useState<number | null>(null);
-  const [sparkline, setSparkline] = useState<Array<{ idx: number; bpm: number }>>([]);
+  const [workoutHrTrend, setWorkoutHrTrend] = useState<Array<{ elapsedSecond: number; bpm: number }>>([]);
   const [audioMuted, setAudioMuted] = useState(false);
 
   // Active session runtime state
@@ -132,7 +137,6 @@ export function LiveEmomModal({
     const wakeLock = new ScreenWakeLockManager();
     wakeLockRef.current = wakeLock;
 
-    let sparkCounter = 0;
     const controller = new HeartRateController({
       onStatusChange: (status, name, err) => {
         setHrStatus(status);
@@ -141,11 +145,6 @@ export function LiveEmomModal({
       },
       onSample: (sample) => {
         setLiveBpm(sample.bpm);
-        sparkCounter += 1;
-        setSparkline((prev) => {
-          const next = [...prev, { idx: sparkCounter, bpm: sample.bpm }];
-          return next.length > 60 ? next.slice(next.length - 60) : next;
-        });
 
         if (phaseRef.current === 'active') {
           const wallSec = Math.max(
@@ -156,6 +155,14 @@ export function LiveEmomModal({
             elapsedSecond: wallSec,
             bpm: sample.bpm,
             rrIntervalsMs: sample.rrIntervalsMs,
+          });
+          setWorkoutHrTrend((prev) => {
+            if (prev.length > 0 && prev[prev.length - 1].elapsedSecond === wallSec) {
+              const copy = prev.slice();
+              copy[copy.length - 1] = { elapsedSecond: wallSec, bpm: sample.bpm };
+              return copy;
+            }
+            return [...prev, { elapsedSecond: wallSec, bpm: sample.bpm }];
           });
         }
       },
@@ -170,7 +177,7 @@ export function LiveEmomModal({
       wakeLockRef.current = null;
       setHrStatus('disconnected');
       setLiveBpm(null);
-      setSparkline([]);
+      setWorkoutHrTrend([]);
     };
   }, [open]);
 
@@ -298,6 +305,7 @@ export function LiveEmomModal({
     lastAnnouncedRoundRef.current = 0;
 
     rawReadingsRef.current = [{ elapsedSecond: 0, bpm: liveBpm }];
+    setWorkoutHrTrend([{ elapsedSecond: 0, bpm: liveBpm }]);
     setRounds(buildInitialRounds(selectedTemplate));
     setStartedAtIso(new Date().toISOString());
     setWallSeconds(0);
@@ -379,36 +387,6 @@ export function LiveEmomModal({
     );
   };
 
-  const toggleSkipRound = (roundIdx: number) => {
-    setRounds((prev) =>
-      prev.map((r, idx) => {
-        if (idx !== roundIdx || r.isRest) return r;
-        const completedReps = r.completedReps === 0 ? r.plannedReps : 0;
-        return {
-          ...r,
-          completedReps,
-          tonnageLbs: roundTo(completedReps * r.weightLbs, 2),
-        };
-      }),
-    );
-  };
-
-  const adjustRoundLoadCarryForward = (roundIdx: number, deltaLbs: number) => {
-    setRounds((prev) => {
-      const target = prev[roundIdx];
-      if (!target || target.isRest) return prev;
-      const nextWeight = Math.max(0, roundTo(target.weightLbs + deltaLbs, 1));
-      return prev.map((r, idx) => {
-        if (idx < roundIdx || r.isRest || r.exerciseName !== target.exerciseName) return r;
-        return {
-          ...r,
-          weightLbs: nextWeight,
-          tonnageLbs: roundTo(r.completedReps * nextWeight, 2),
-        };
-      });
-    });
-  };
-
   // Post-session summary live preview
   const summaryStats = useMemo(() => {
     if (phase !== 'summary' || rawReadingsSnapshot.length === 0) return null;
@@ -479,7 +457,11 @@ export function LiveEmomModal({
       ref={dialogRef}
       aria-labelledby="emom-dialog-title"
       onCancel={handleDialogCancel}
-      className="m-auto w-[min(1120px,96vw)] max-h-[94vh] rounded-2xl border border-zinc-800 bg-zinc-950 text-zinc-100 shadow-2xl open:flex open:flex-col overflow-hidden"
+      className={`m-auto rounded-2xl border border-zinc-800 bg-zinc-950 text-zinc-100 shadow-2xl open:flex open:flex-col overflow-hidden ${
+        phase === 'active'
+          ? 'w-[98vw] max-w-[1720px] h-[95vh] max-h-[95vh]'
+          : 'w-[min(1140px,96vw)] max-h-[94vh]'
+      }`}
     >
       {/* Header */}
       <div className="flex items-center justify-between border-b border-zinc-800/90 bg-zinc-900/60 px-6 py-4">
@@ -528,7 +510,11 @@ export function LiveEmomModal({
       </div>
 
       {/* Body */}
-      <div className="flex-1 overflow-y-auto p-6">
+      <div
+        className={`flex-1 ${
+          phase === 'active' ? 'overflow-hidden p-5 xl:p-7 flex flex-col' : 'overflow-y-auto p-6'
+        }`}
+      >
         {phase === 'setup' && selectedTemplate && (
           <div className="grid gap-6 lg:grid-cols-2">
             {/* Template selector */}
@@ -686,14 +672,15 @@ export function LiveEmomModal({
           </div>
         )}
 
-        {/* ACTIVE HIGH-VISIBILITY DESKTOP HUD */}
+        {/* ACTIVE TV-SCALE WORKOUT HUD */}
         {phase === 'active' && selectedTemplate && activeRound && (
-          <div className="grid gap-6 lg:grid-cols-12">
-            {/* Left 7 cols: Giant EMOM Ring + Movement Cue + Quick Round Adjustments */}
-            <div className="lg:col-span-7 flex flex-col justify-between rounded-2xl border border-zinc-800 bg-zinc-900/40 p-6">
-              <div className="flex flex-col items-center gap-6 sm:flex-row sm:items-center">
-                {/* Countdown Ring */}
-                <div className="relative flex h-64 w-64 shrink-0 items-center justify-center">
+          <div className="grid flex-1 min-h-0 gap-6 lg:grid-cols-12">
+            {/* Left 7 cols: Giant Countdown Ring + Active Movement + TV-Readable Up Next + Compact Footer */}
+            <div className="lg:col-span-7 flex flex-col justify-between gap-5 rounded-3xl border border-zinc-800/90 bg-gradient-to-b from-zinc-900/60 to-zinc-950 p-6 xl:p-8 min-h-0">
+              {/* Top Hero: Giant Ring + Giant Active Movement */}
+              <div className="flex flex-1 flex-col items-center justify-center gap-8 xl:flex-row xl:items-center">
+                {/* Giant Countdown Ring */}
+                <div className="relative flex h-64 w-64 xl:h-80 xl:w-80 shrink-0 items-center justify-center">
                   <svg className="h-full w-full -rotate-90" viewBox="0 0 260 260">
                     <circle
                       cx="130"
@@ -701,7 +688,7 @@ export function LiveEmomModal({
                       r={ringRadius}
                       fill="none"
                       stroke="currentColor"
-                      strokeWidth="12"
+                      strokeWidth="14"
                       className="text-zinc-800"
                     />
                     <circle
@@ -710,7 +697,7 @@ export function LiveEmomModal({
                       r={ringRadius}
                       fill="none"
                       stroke="currentColor"
-                      strokeWidth="12"
+                      strokeWidth="14"
                       strokeLinecap="round"
                       strokeDasharray={ringCircumference}
                       strokeDashoffset={ringDashoffset}
@@ -722,235 +709,189 @@ export function LiveEmomModal({
                     />
                   </svg>
                   <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-                    <span className="text-xs font-bold uppercase tracking-widest text-zinc-400">
+                    <span className="text-sm xl:text-base font-bold uppercase tracking-[0.2em] text-zinc-400">
                       Round {currentRoundIndex + 1} / {selectedTemplate.totalRounds}
                     </span>
-                    <span className="mt-1 font-mono text-6xl font-extrabold tabular-nums tracking-tight text-white">
+                    <span className="mt-1 font-mono text-7xl xl:text-[5.25rem] font-black tabular-nums leading-none tracking-tight text-white">
                       {formatDuration(secondsRemainingInRound)}
                     </span>
-                    <span className="mt-1 font-mono text-xs text-zinc-400">
+                    <span className="mt-2 font-mono text-sm font-semibold text-zinc-400">
                       Wall {formatDuration(wallSeconds)}
                     </span>
                   </div>
                 </div>
 
-                {/* Active Movement Banner */}
-                <div className="flex-1 space-y-4 text-center sm:text-left">
+                {/* Giant Active Movement */}
+                <div className="flex-1 space-y-5 text-center xl:text-left min-w-0">
                   <div>
-                    <div className="text-xs font-bold uppercase tracking-widest text-emerald-400">
-                      Active Movement
+                    <div className="text-sm font-bold uppercase tracking-[0.22em] text-emerald-400">
+                      Current Exercise
                     </div>
-                    <div className="mt-1 text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
+                    <div className="mt-1.5 text-5xl xl:text-6xl font-black tracking-tight text-white leading-[1.05] break-words">
                       {activeRound.exerciseName}
                     </div>
                   </div>
 
                   {!activeRound.isRest ? (
-                    <div className="flex flex-wrap justify-center gap-3 sm:justify-start">
-                      <div className="rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-2.5">
-                        <div className="text-[11px] uppercase tracking-wider text-zinc-400">
+                    <div className="flex flex-wrap justify-center gap-4 xl:justify-start">
+                      <div className="rounded-2xl border border-emerald-500/35 bg-emerald-500/10 px-6 py-3.5">
+                        <div className="text-xs font-bold uppercase tracking-widest text-emerald-300/90">
                           Reps
                         </div>
-                        <div className="font-mono text-2xl font-bold tabular-nums text-emerald-300">
+                        <div className="mt-0.5 font-mono text-4xl xl:text-5xl font-black tabular-nums text-emerald-300">
                           {activeRound.completedReps}
                         </div>
                       </div>
-                      <div className="rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-2.5">
-                        <div className="text-[11px] uppercase tracking-wider text-zinc-400">
-                          Total Load
+                      <div className="rounded-2xl border border-zinc-800 bg-zinc-950/90 px-6 py-3.5">
+                        <div className="text-xs font-bold uppercase tracking-widest text-zinc-400">
+                          Load
                         </div>
-                        <div className="font-mono text-2xl font-bold tabular-nums text-zinc-100">
-                          {activeRound.weightLbs} <span className="text-sm font-normal text-zinc-400">lbs</span>
+                        <div className="mt-0.5 flex items-baseline gap-1.5 font-mono text-4xl xl:text-5xl font-black tabular-nums text-white">
+                          {activeRound.weightLbs}
+                          <span className="text-lg font-semibold text-zinc-400">lbs</span>
                         </div>
                       </div>
                     </div>
                   ) : (
-                    <div className="rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-3 text-sm text-zinc-300">
+                    <div className="rounded-2xl border border-zinc-800 bg-zinc-950 px-6 py-4 text-xl font-semibold text-zinc-300">
                       Active Recovery Minute — Breathe &amp; reset
-                    </div>
-                  )}
-
-                  {nextRound && (
-                    <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-3.5 py-2 text-xs text-zinc-400">
-                      <span className="font-semibold uppercase tracking-wider text-zinc-300">
-                        Up Next (R{nextRound.roundNumber}):
-                      </span>{' '}
-                      {nextRound.isRest
-                        ? 'Rest Minute'
-                        : `${nextRound.exerciseName} — ${nextRound.completedReps} reps @ ${nextRound.weightLbs} lbs`}
                     </div>
                   )}
                 </div>
               </div>
 
-              {/* Zero-Touch Quick Adjustment Bar */}
-              {editableRound && (
-                <div className="mt-6 rounded-xl border border-zinc-800 bg-zinc-950/80 p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-zinc-800/80">
-                    <span className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                      Quick Adjust — Round {editableRound.roundNumber} ({editableRound.exerciseName})
+              {/* Giant TV-Readable UP NEXT Banner */}
+              {nextRound ? (
+                <div className="rounded-2xl border border-amber-400/35 bg-gradient-to-r from-amber-500/[0.12] via-zinc-900/80 to-zinc-950 px-6 py-5">
+                  <div className="text-sm font-bold uppercase tracking-[0.2em] text-amber-300">
+                    Up Next · Round {nextRound.roundNumber}
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2">
+                    <span className="text-3xl xl:text-4xl font-extrabold tracking-tight text-white">
+                      {nextRound.isRest ? 'Rest Minute' : nextRound.exerciseName}
                     </span>
-                    {currentRoundIndex > 0 && (
-                      <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-xs">
-                        <button
-                          type="button"
-                          onClick={() => setAdjustingPrevRound(false)}
-                          className={`rounded-md px-2.5 py-1 font-medium ${
-                            !adjustingPrevRound
-                              ? 'bg-zinc-800 text-white'
-                              : 'text-zinc-400 hover:text-zinc-200'
-                          }`}
-                        >
-                          Current (R{currentRoundIndex + 1})
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setAdjustingPrevRound(true)}
-                          className={`rounded-md px-2.5 py-1 font-medium ${
-                            adjustingPrevRound
-                              ? 'bg-zinc-800 text-white'
-                              : 'text-zinc-400 hover:text-zinc-200'
-                          }`}
-                        >
-                          Prev (R{currentRoundIndex})
-                        </button>
-                      </div>
+                    {!nextRound.isRest && (
+                      <span className="font-mono text-2xl xl:text-3xl font-bold tabular-nums text-amber-200">
+                        {nextRound.completedReps} reps · {nextRound.weightLbs} lbs
+                      </span>
                     )}
                   </div>
-
-                  {!editableRound.isRest ? (
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-                      <button
-                        type="button"
-                        onClick={() => toggleSkipRound(targetAdjustIndex)}
-                        className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold transition ${
-                          editableRound.completedReps === 0
-                            ? 'border-amber-500/60 bg-amber-500/15 text-amber-200'
-                            : 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-zinc-600'
-                        }`}
-                      >
-                        {editableRound.completedReps === 0 ? (
-                          <>
-                            <RotateCcw className="h-3.5 w-3.5" /> Restore ({editableRound.plannedReps} reps)
-                          </>
-                        ) : (
-                          <>
-                            <SkipForward className="h-3.5 w-3.5" /> Skip Round (0 reps)
-                          </>
-                        )}
-                      </button>
-
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs text-zinc-400">Reps:</span>
-                        <button
-                          type="button"
-                          onClick={() => adjustRoundReps(targetAdjustIndex, -1)}
-                          className="h-9 w-9 rounded-lg border border-zinc-700 bg-zinc-900 font-mono text-base font-bold text-zinc-100 hover:bg-zinc-800"
-                        >
-                          -1
-                        </button>
-                        <span className="w-8 text-center font-mono text-sm font-bold tabular-nums">
-                          {editableRound.completedReps}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => adjustRoundReps(targetAdjustIndex, 1)}
-                          className="h-9 w-9 rounded-lg border border-zinc-700 bg-zinc-900 font-mono text-base font-bold text-zinc-100 hover:bg-zinc-800"
-                        >
-                          +1
-                        </button>
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs text-zinc-400">Load:</span>
-                        <button
-                          type="button"
-                          onClick={() => adjustRoundLoadCarryForward(targetAdjustIndex, -5)}
-                          className="h-9 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 font-mono text-xs font-bold text-zinc-100 hover:bg-zinc-800"
-                        >
-                          -5
-                        </button>
-                        <span className="min-w-[4.5rem] text-center font-mono text-sm font-bold tabular-nums">
-                          {editableRound.weightLbs} lb
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => adjustRoundLoadCarryForward(targetAdjustIndex, 5)}
-                          className="h-9 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 font-mono text-xs font-bold text-zinc-100 hover:bg-zinc-800"
-                        >
-                          +5
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <p className="mt-3 text-xs text-zinc-500">Rest round — 0 lbs scheduled.</p>
-                  )}
+                </div>
+              ) : (
+                <div className="rounded-2xl border border-emerald-500/40 bg-emerald-500/10 px-6 py-5 text-center xl:text-left">
+                  <div className="text-sm font-bold uppercase tracking-[0.2em] text-emerald-300">
+                    Final Round
+                  </div>
+                  <div className="mt-1 text-3xl font-extrabold text-white">
+                    Finish strong — session completes at 00:00
+                  </div>
                 </div>
               )}
 
-              {/* Session Execution Controls */}
-              <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
-                <button
-                  type="button"
-                  onClick={handleTogglePause}
-                  className={`inline-flex items-center gap-2 rounded-xl border px-5 py-3 text-sm font-semibold transition ${
-                    isPaused
-                      ? 'border-emerald-500/70 bg-emerald-500 text-zinc-950 hover:bg-emerald-400'
-                      : 'border-zinc-700 bg-zinc-900 text-zinc-100 hover:border-zinc-600'
-                  }`}
-                >
-                  {isPaused ? (
-                    <>
-                      <Play className="h-4 w-4 fill-current" /> Resume EMOM Clock
-                    </>
-                  ) : (
-                    <>
-                      <Pause className="h-4 w-4" /> Pause EMOM Clock
-                    </>
-                  )}
-                </button>
-
-                {!confirmEndEarly ? (
+              {/* Compact Bottom Controls + Lightweight Reps-Only Adjuster */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-800/80 pt-4">
+                <div className="flex items-center gap-2.5">
                   <button
                     type="button"
-                    onClick={() => setConfirmEndEarly(true)}
-                    className="inline-flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm font-semibold text-rose-300 hover:bg-rose-500/20"
+                    onClick={handleTogglePause}
+                    className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-semibold transition ${
+                      isPaused
+                        ? 'border-emerald-500/70 bg-emerald-500 text-zinc-950 hover:bg-emerald-400'
+                        : 'border-zinc-700 bg-zinc-900 text-zinc-100 hover:border-zinc-600'
+                    }`}
                   >
-                    <Square className="h-4 w-4 fill-current" /> End Early
+                    {isPaused ? (
+                      <>
+                        <Play className="h-4 w-4 fill-current" /> Resume
+                      </>
+                    ) : (
+                      <>
+                        <Pause className="h-4 w-4" /> Pause
+                      </>
+                    )}
                   </button>
-                ) : (
-                  <div className="flex items-center gap-2 rounded-xl border border-rose-500/50 bg-rose-950/50 px-3 py-2">
-                    <span className="text-xs font-medium text-rose-200">
-                      End now &amp; badge Partial?
+
+                  {!confirmEndEarly ? (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmEndEarly(true)}
+                      className="inline-flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-sm font-semibold text-rose-300 hover:bg-rose-500/20"
+                    >
+                      <Square className="h-3.5 w-3.5 fill-current" /> End Early
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-2 rounded-xl border border-rose-500/50 bg-rose-950/60 px-3 py-1.5">
+                      <span className="text-xs font-medium text-rose-200">End as Partial?</span>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmEndEarly(false)}
+                        className="rounded-lg bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => finishToSummary(true, emomElapsedMs)}
+                        className="rounded-lg bg-rose-500 px-2.5 py-1 text-xs font-bold text-zinc-950 hover:bg-rose-400"
+                      >
+                        End
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Compact Reps-Only Adjuster */}
+                {editableRound && !editableRound.isRest && (
+                  <div className="flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/70 px-3 py-1.5 text-xs">
+                    <span className="font-medium text-zinc-400">
+                      R{editableRound.roundNumber} Reps:
                     </span>
                     <button
                       type="button"
-                      onClick={() => setConfirmEndEarly(false)}
-                      className="rounded-lg bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+                      onClick={() => adjustRoundReps(targetAdjustIndex, -1)}
+                      aria-label="Decrease round reps"
+                      className="h-7 w-7 rounded-md border border-zinc-700 bg-zinc-950 font-mono text-sm font-bold text-zinc-200 hover:bg-zinc-800"
                     >
-                      Keep Going
+                      -1
                     </button>
+                    <span className="min-w-[1.75rem] text-center font-mono text-sm font-bold tabular-nums text-white">
+                      {editableRound.completedReps}
+                    </span>
                     <button
                       type="button"
-                      onClick={() => finishToSummary(true, emomElapsedMs)}
-                      className="rounded-lg bg-rose-500 px-2.5 py-1 text-xs font-bold text-zinc-950 hover:bg-rose-400"
+                      onClick={() => adjustRoundReps(targetAdjustIndex, 1)}
+                      aria-label="Increase round reps"
+                      className="h-7 w-7 rounded-md border border-zinc-700 bg-zinc-950 font-mono text-sm font-bold text-zinc-200 hover:bg-zinc-800"
                     >
-                      End Session
+                      +1
                     </button>
+                    {currentRoundIndex > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setAdjustingPrevRound((v) => !v)}
+                        className={`ml-1 rounded-md px-2 py-1 text-[11px] font-semibold transition ${
+                          adjustingPrevRound
+                            ? 'bg-zinc-700 text-white'
+                            : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {adjustingPrevRound ? `R${currentRoundIndex + 1}` : `Prev R${currentRoundIndex}`}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
             </div>
 
-            {/* Right 5 cols: Live Heart Rate Telemetry & 60s Sparkline */}
-            <div className="lg:col-span-5 flex flex-col justify-between rounded-2xl border border-zinc-800 bg-zinc-900/40 p-6">
+            {/* Right 5 cols: TV-Scale Live Heart Rate + Full-Session HR Trend */}
+            <div className="lg:col-span-5 flex flex-col justify-between gap-5 rounded-3xl border border-zinc-800/90 bg-gradient-to-b from-zinc-900/60 to-zinc-950 p-6 xl:p-8 min-h-0">
               <div>
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold uppercase tracking-widest text-zinc-400">
-                    Cardiac Cost Telemetry
+                  <span className="text-sm font-bold uppercase tracking-[0.18em] text-zinc-400">
+                    Cardiac Telemetry
                   </span>
                   <span
-                    className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
                       hrStatus === 'reconnecting'
                         ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
                         : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
@@ -958,69 +899,103 @@ export function LiveEmomModal({
                   >
                     <Activity className="h-3.5 w-3.5" />
                     {hrStatus === 'reconnecting'
-                      ? 'BLE Reconnecting (Interpolating)'
+                      ? 'BLE Reconnecting'
                       : hrStatus === 'simulated'
                         ? 'Simulated 1Hz'
                         : 'Polar BLE Live'}
                   </span>
                 </div>
 
-                <div className="mt-5 flex items-baseline justify-between rounded-xl border border-zinc-800 bg-zinc-950 p-5">
+                {/* Giant Live BPM */}
+                <div className="mt-4 flex items-center justify-between rounded-2xl border border-zinc-800 bg-zinc-950/90 px-6 py-5">
                   <div>
-                    <div className="text-xs uppercase tracking-wider text-zinc-400">Live HR</div>
-                    <div className="mt-1 flex items-baseline gap-2">
-                      <span className="font-mono text-6xl font-extrabold tabular-nums text-rose-400">
+                    <div className="text-xs font-bold uppercase tracking-widest text-zinc-400">
+                      Live Heart Rate
+                    </div>
+                    <div className="mt-1 flex items-baseline gap-2.5">
+                      <span className="font-mono text-7xl xl:text-8xl font-black tabular-nums leading-none text-rose-400">
                         {liveBpm ?? '—'}
                       </span>
-                      <span className="text-sm font-semibold text-zinc-400">BPM</span>
+                      <span className="text-lg font-bold text-zinc-400">BPM</span>
                     </div>
                   </div>
-                  <Heart className="h-10 w-10 animate-pulse text-rose-500 fill-rose-500/25" />
+                  <Heart className="h-12 w-12 animate-pulse text-rose-500 fill-rose-500/25" />
                 </div>
 
+                {/* Large Telemetry Tiles */}
                 <div className="mt-4 grid grid-cols-3 gap-3">
-                  <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5">
-                    <div className="text-[11px] uppercase tracking-wider text-zinc-400">Avg HR</div>
-                    <div className="mt-1 font-mono text-xl font-bold tabular-nums text-zinc-100">
-                      {liveTelemetry.avgHr.toFixed(1)}
+                  <div className="rounded-2xl border border-zinc-800 bg-zinc-950/80 px-4 py-3.5">
+                    <div className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                      Avg HR
+                    </div>
+                    <div className="mt-1 font-mono text-2xl xl:text-3xl font-extrabold tabular-nums text-zinc-100">
+                      {liveTelemetry.avgHr.toFixed(0)}
                     </div>
                   </div>
-                  <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5">
-                    <div className="text-[11px] uppercase tracking-wider text-zinc-400">Beats</div>
-                    <div className="mt-1 font-mono text-xl font-bold tabular-nums text-zinc-100">
+                  <div className="rounded-2xl border border-zinc-800 bg-zinc-950/80 px-4 py-3.5">
+                    <div className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                      Beats
+                    </div>
+                    <div className="mt-1 font-mono text-2xl xl:text-3xl font-extrabold tabular-nums text-zinc-100">
                       {Math.round(liveTelemetry.cumulativeBeats).toLocaleString()}
                     </div>
                   </div>
-                  <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5">
-                    <div className="text-[11px] uppercase tracking-wider text-zinc-400">
+                  <div className="rounded-2xl border border-zinc-800 bg-zinc-950/80 px-4 py-3.5">
+                    <div className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
                       lbs / beat
                     </div>
-                    <div className="mt-1 font-mono text-xl font-bold tabular-nums text-emerald-400">
+                    <div className="mt-1 font-mono text-2xl xl:text-3xl font-extrabold tabular-nums text-emerald-400">
                       {liveTelemetry.runningYield.toFixed(2)}
                     </div>
                   </div>
                 </div>
               </div>
 
-              {/* Rolling 60s HR Sparkline */}
-              <div className="mt-5 rounded-xl border border-zinc-800 bg-zinc-950/90 p-4">
-                <div className="mb-2 flex items-center justify-between text-xs text-zinc-400">
-                  <span>Rolling 60s Heart Rate</span>
-                  <span className="font-mono">1 Hz</span>
+              {/* Full-Session Heart Rate Trend (from 00:00) */}
+              <div className="flex flex-1 min-h-[200px] flex-col rounded-2xl border border-zinc-800 bg-zinc-950/90 p-4">
+                <div className="mb-2 flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                  <span>Full Session Heart Rate Trend</span>
+                  <span className="font-mono text-zinc-500">
+                    00:00 – {formatDuration(wallSeconds)}
+                  </span>
                 </div>
-                <div className="h-36 w-full">
+                <div className="flex-1 min-h-0 w-full">
                   <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={sparkline}>
-                      <YAxis domain={['dataMin - 6', 'dataMax + 6']} hide />
-                      <Line
+                    <AreaChart
+                      data={workoutHrTrend}
+                      margin={{ top: 8, right: 8, bottom: 2, left: 0 }}
+                    >
+                      <defs>
+                        <linearGradient id="liveEmomHrGrad" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor="#fb7185" stopOpacity={0.35} />
+                          <stop offset="95%" stopColor="#fb7185" stopOpacity={0} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid stroke="#27272a" strokeOpacity={0.5} strokeDasharray="3 3" vertical={false} />
+                      <XAxis
+                        dataKey="elapsedSecond"
+                        type="number"
+                        domain={[0, Math.max(10, wallSeconds)]}
+                        tickFormatter={(s) => formatDuration(Number(s))}
+                        stroke="#71717a"
+                        fontSize={12}
+                        minTickGap={35}
+                      />
+                      <YAxis
+                        domain={['dataMin - 6', 'dataMax + 6']}
+                        stroke="#71717a"
+                        fontSize={12}
+                        width={40}
+                      />
+                      <Area
                         type="monotone"
                         dataKey="bpm"
                         stroke="#fb7185"
-                        strokeWidth={2.5}
-                        dot={false}
+                        strokeWidth={3}
+                        fill="url(#liveEmomHrGrad)"
                         isAnimationActive={false}
                       />
-                    </LineChart>
+                    </AreaChart>
                   </ResponsiveContainer>
                 </div>
               </div>
