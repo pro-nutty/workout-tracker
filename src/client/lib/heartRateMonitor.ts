@@ -65,6 +65,7 @@ export class HeartRateController {
   private simTimer: number | null = null;
   private simStartMs = 0;
   private simInWorkout = false;
+  private simMindConfig: { mode: 'breath' | 'meditation'; breathBpm: number } | null = null;
 
   constructor(callbacks: HeartRateListenerCallbacks) {
     this.callbacks = callbacks;
@@ -108,6 +109,7 @@ export class HeartRateController {
 
   startSimulator(): void {
     this.disconnectBleOnly();
+    this.simMindConfig = null;
     this.simStartMs = performance.now();
     this.callbacks.onStatusChange('simulated', 'Polar H10 Simulator');
 
@@ -144,6 +146,81 @@ export class HeartRateController {
 
     emitSimTick();
     this.simTimer = window.setInterval(emitSimTick, 1000);
+  }
+
+  /**
+   * Realistic beat-to-beat RSA sine-wave RR-interval simulator for Mind & Breath testing.
+   * Emits exact RR intervals matching the active breath rate so FFT Coherence and RMSSD work live.
+   */
+  startMindSimulator(mode: 'breath' | 'meditation', breathBpm: number = 5.5): void {
+    this.disconnectBleOnly();
+    this.stopSimulator();
+    this.simMindConfig = { mode, breathBpm };
+    this.simStartMs = performance.now();
+    this.callbacks.onStatusChange('simulated', 'Polar H10 HRV Simulator');
+
+    let lastTickPerf = performance.now();
+    let carryMs = 0;
+
+    const emitMindTick = () => {
+      const nowPerf = performance.now();
+      const dtMs = Math.max(200, nowPerf - lastTickPerf);
+      lastTickPerf = nowPerf;
+      const elapsedSec = (nowPerf - this.simStartMs) / 1000;
+      const cfg = this.simMindConfig ?? { mode, breathBpm };
+
+      const freqHz = cfg.mode === 'breath' ? cfg.breathBpm / 60 : 0.11;
+      // Smooth settling baseline HR for meditation + clean 0.1Hz RSA wave for guided breathwork
+      const baselineHr =
+        cfg.mode === 'meditation'
+          ? Math.max(58, 70 - Math.min(7, elapsedSec / 45))
+          : 65;
+      const rsaAmp = cfg.mode === 'breath' ? 9.5 : 5.5;
+      const noiseAmp = cfg.mode === 'breath' ? 0.7 : 2.1;
+
+      const rrList: number[] = [];
+      carryMs += dtMs;
+      let latestHr = baselineHr;
+
+      while (carryMs >= 400) {
+        const beatSec = elapsedSec - carryMs / 1000;
+        const rsaWave = Math.sin(2 * Math.PI * freqHz * beatSec) * rsaAmp;
+        const secondaryWave =
+          cfg.mode === 'meditation' ? Math.sin(2 * Math.PI * 0.21 * beatSec) * 2.2 : 0;
+        const noise = (Math.random() - 0.5) * 2 * noiseAmp;
+        const instHr = Math.max(46, Math.min(115, baselineHr + rsaWave + secondaryWave + noise));
+        const rrMs = 60000 / instHr;
+        if (carryMs < rrMs) break;
+        carryMs -= rrMs;
+        latestHr = instHr;
+        rrList.push(Number(rrMs.toFixed(1)));
+      }
+
+      if (rrList.length === 0) {
+        const instHr = Math.max(
+          46,
+          Math.min(115, baselineHr + Math.sin(2 * Math.PI * freqHz * elapsedSec) * rsaAmp),
+        );
+        latestHr = instHr;
+        rrList.push(Number((60000 / instHr).toFixed(1)));
+      }
+
+      this.callbacks.onSample({
+        bpm: Math.round(latestHr),
+        rrIntervalsMs: rrList,
+        sensorContactDetected: true,
+        timestampMs: nowPerf,
+      });
+    };
+
+    emitMindTick();
+    this.simTimer = window.setInterval(emitMindTick, 1000);
+  }
+
+  updateMindSimulator(mode: 'breath' | 'meditation', breathBpm: number): void {
+    if (this.simMindConfig) {
+      this.simMindConfig = { mode, breathBpm };
+    }
   }
 
   disconnect(): void {

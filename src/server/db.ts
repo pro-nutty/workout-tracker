@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { analyzeMindSession } from '../shared/hrv.ts';
 import {
   calculateStrengthYield,
   calculateTemplateTargetTonnage,
@@ -8,8 +9,15 @@ import {
   roundTo,
 } from '../shared/metrics.ts';
 import type {
+  BreathProtocol,
   CardioCategory,
   CardioSessionSummary,
+  ChallengeLevel,
+  CoherenceZone,
+  MindSessionDetail,
+  MindSessionMode,
+  MindSessionSummary,
+  MindTimerType,
   SettingsPublic,
   StrengthSessionDetail,
   StrengthSessionSummary,
@@ -19,6 +27,7 @@ import type {
 } from '../shared/types.ts';
 import type { z } from 'zod';
 import type {
+  CreateMindSessionSchema,
   CreateStrengthSessionSchema,
   UpdateSettingsSchema,
   UpdateWorkoutTemplateSchema,
@@ -35,6 +44,12 @@ export interface InternalSettingsRow {
   concept2_token_expires_at: string | null;
   concept2_last_synced_at: string | null;
   show_simulated: number;
+  default_breath_protocol: BreathProtocol;
+  default_breath_bpm: number;
+  default_challenge_level: ChallengeLevel;
+  default_mind_duration_min: number;
+  breath_audio_enabled: number;
+  coherence_chimes_enabled: number;
 }
 
 export interface UpsertCardioSessionInput {
@@ -185,7 +200,76 @@ export class ErgonRepository {
       );
 
       CREATE INDEX IF NOT EXISTS idx_cardio_sessions_performed_at ON cardio_sessions(performed_at);
+
+      CREATE TABLE IF NOT EXISTS mind_sessions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        mode TEXT NOT NULL CHECK (mode IN ('breath', 'meditation')),
+        protocol TEXT NOT NULL,
+        target_breath_bpm REAL,
+        challenge_level TEXT NOT NULL CHECK (challenge_level IN ('standard', 'high', 'master')),
+        timer_type TEXT NOT NULL CHECK (timer_type IN ('countdown', 'stopwatch')),
+        planned_duration_seconds INTEGER,
+        actual_duration_seconds INTEGER NOT NULL,
+        started_at TEXT NOT NULL,
+        ended_at TEXT NOT NULL,
+        coherence_score REAL NOT NULL,
+        peak_coherence REAL NOT NULL,
+        pct_low REAL NOT NULL,
+        pct_medium REAL NOT NULL,
+        pct_high REAL NOT NULL,
+        rmssd_ms REAL NOT NULL,
+        avg_hr REAL NOT NULL,
+        hr_drop_bpm REAL NOT NULL,
+        rsa_swing_bpm REAL NOT NULL,
+        artifact_count INTEGER NOT NULL DEFAULT 0,
+        is_partial INTEGER NOT NULL DEFAULT 0,
+        is_simulated INTEGER NOT NULL DEFAULT 0,
+        notes TEXT NOT NULL DEFAULT ''
+      );
+
+      CREATE TABLE IF NOT EXISTS mind_timeline_points (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id INTEGER NOT NULL REFERENCES mind_sessions(id) ON DELETE CASCADE,
+        elapsed_second INTEGER NOT NULL,
+        instant_hr REAL NOT NULL,
+        coherence_score REAL NOT NULL,
+        coherence_zone TEXT NOT NULL,
+        rmssd_window_ms REAL NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS mind_rr_intervals (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id INTEGER NOT NULL REFERENCES mind_sessions(id) ON DELETE CASCADE,
+        beat_index INTEGER NOT NULL,
+        elapsed_ms INTEGER NOT NULL,
+        rr_ms REAL NOT NULL,
+        is_artifact INTEGER NOT NULL DEFAULT 0
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_mind_sessions_started_at ON mind_sessions(started_at);
+      CREATE INDEX IF NOT EXISTS idx_mind_timeline_session ON mind_timeline_points(session_id, elapsed_second);
+      CREATE INDEX IF NOT EXISTS idx_mind_rr_session ON mind_rr_intervals(session_id, beat_index);
     `);
+
+    // Backwards-compatible additive columns on existing settings table
+    const existingSettingCols = new Set(
+      (this.db.prepare('PRAGMA table_info(settings)').all() as Array<{ name: string }>).map(
+        (c) => c.name,
+      ),
+    );
+    const additiveCols: Array<[string, string]> = [
+      ['default_breath_protocol', "TEXT NOT NULL DEFAULT 'resonance_equal'"],
+      ['default_breath_bpm', 'REAL NOT NULL DEFAULT 5.5'],
+      ['default_challenge_level', "TEXT NOT NULL DEFAULT 'standard'"],
+      ['default_mind_duration_min', 'INTEGER NOT NULL DEFAULT 10'],
+      ['breath_audio_enabled', 'INTEGER NOT NULL DEFAULT 1'],
+      ['coherence_chimes_enabled', 'INTEGER NOT NULL DEFAULT 1'],
+    ];
+    for (const [col, def] of additiveCols) {
+      if (!existingSettingCols.has(col)) {
+        this.db.exec(`ALTER TABLE settings ADD COLUMN ${col} ${def};`);
+      }
+    }
 
     this.runInTransaction(() => {
       const settingsExists = this.db.prepare('SELECT id FROM settings WHERE id = 1').get();
@@ -257,6 +341,12 @@ export class ErgonRepository {
       concept2LastSyncedAt: row.concept2_last_synced_at,
       showSimulated: Boolean(row.show_simulated),
       skippedNoHrCount: skippedRow.cnt,
+      defaultBreathProtocol: row.default_breath_protocol || 'resonance_equal',
+      defaultBreathBpm: Number(row.default_breath_bpm ?? 5.5),
+      defaultChallengeLevel: row.default_challenge_level || 'standard',
+      defaultMindDurationMin: Number(row.default_mind_duration_min ?? 10),
+      breathAudioEnabled: Boolean(row.breath_audio_enabled ?? 1),
+      coherenceChimesEnabled: Boolean(row.coherence_chimes_enabled ?? 1),
     };
   }
 
@@ -280,6 +370,22 @@ export class ErgonRepository {
           ? 1
           : 0
         : current.show_simulated;
+    const nextBreathProtocol = input.defaultBreathProtocol ?? current.default_breath_protocol;
+    const nextBreathBpm = input.defaultBreathBpm ?? current.default_breath_bpm;
+    const nextChallenge = input.defaultChallengeLevel ?? current.default_challenge_level;
+    const nextMindDur = input.defaultMindDurationMin ?? current.default_mind_duration_min;
+    const nextBreathAudio =
+      input.breathAudioEnabled !== undefined
+        ? input.breathAudioEnabled
+          ? 1
+          : 0
+        : current.breath_audio_enabled;
+    const nextCohChimes =
+      input.coherenceChimesEnabled !== undefined
+        ? input.coherenceChimesEnabled
+          ? 1
+          : 0
+        : current.coherence_chimes_enabled;
 
     this.db
       .prepare(
@@ -289,10 +395,29 @@ export class ErgonRepository {
              concept2_client_id = ?,
              concept2_client_secret = ?,
              concept2_environment = ?,
-             show_simulated = ?
+             show_simulated = ?,
+             default_breath_protocol = ?,
+             default_breath_bpm = ?,
+             default_challenge_level = ?,
+             default_mind_duration_min = ?,
+             breath_audio_enabled = ?,
+             coherence_chimes_enabled = ?
          WHERE id = 1`,
       )
-      .run(nextBw, nextZone2, nextClientId, nextClientSecret, nextEnv, nextShowSim);
+      .run(
+        nextBw,
+        nextZone2,
+        nextClientId,
+        nextClientSecret,
+        nextEnv,
+        nextShowSim,
+        nextBreathProtocol,
+        nextBreathBpm,
+        nextChallenge,
+        nextMindDur,
+        nextBreathAudio,
+        nextCohChimes,
+      );
 
     return this.getPublicSettings();
   }
@@ -672,6 +797,173 @@ export class ErgonRepository {
   deleteCardioSession(id: number): boolean {
     const res = this.db.prepare('DELETE FROM cardio_sessions WHERE id = ?').run(id);
     return Number(res.changes) > 0;
+  }
+
+  listMindSessions(): MindSessionSummary[] {
+    const rows = this.db
+      .prepare('SELECT * FROM mind_sessions ORDER BY started_at ASC')
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapMindSummaryRow(r));
+  }
+
+  getMindSessionDetail(id: number): MindSessionDetail | null {
+    const row = this.db
+      .prepare('SELECT * FROM mind_sessions WHERE id = ?')
+      .get(id) as Record<string, unknown> | undefined;
+    if (!row) return null;
+
+    const summary = this.mapMindSummaryRow(row);
+    const timelineRows = this.db
+      .prepare('SELECT * FROM mind_timeline_points WHERE session_id = ? ORDER BY elapsed_second ASC')
+      .all(id) as Array<{
+      elapsed_second: number;
+      instant_hr: number;
+      coherence_score: number;
+      coherence_zone: CoherenceZone;
+      rmssd_window_ms: number;
+    }>;
+
+    const rrCountRow = this.db
+      .prepare('SELECT COUNT(*) as cnt FROM mind_rr_intervals WHERE session_id = ?')
+      .get(id) as { cnt: number };
+
+    return {
+      ...summary,
+      timeline: timelineRows.map((p) => ({
+        elapsedSecond: p.elapsed_second,
+        instantHr: p.instant_hr,
+        coherenceScore: p.coherence_score,
+        coherenceZone: p.coherence_zone,
+        rmssdWindowMs: p.rmssd_window_ms,
+      })),
+      rrCount: rrCountRow.cnt,
+    };
+  }
+
+  createMindSession(input: z.infer<typeof CreateMindSessionSchema>): MindSessionDetail {
+    const analyzed = analyzeMindSession(
+      input.rawRrBeats,
+      input.actualDurationSeconds,
+      input.challengeLevel,
+    );
+
+    const insertedId = this.runInTransaction(() => {
+      const res = this.db
+        .prepare(
+          `INSERT INTO mind_sessions (
+            mode, protocol, target_breath_bpm, challenge_level, timer_type,
+            planned_duration_seconds, actual_duration_seconds, started_at, ended_at,
+            coherence_score, peak_coherence, pct_low, pct_medium, pct_high,
+            rmssd_ms, avg_hr, hr_drop_bpm, rsa_swing_bpm, artifact_count,
+            is_partial, is_simulated, notes
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          input.mode,
+          input.protocol,
+          input.targetBreathBpm ?? null,
+          input.challengeLevel,
+          input.timerType,
+          input.plannedDurationSeconds ?? null,
+          input.actualDurationSeconds,
+          input.startedAt,
+          input.endedAt,
+          analyzed.coherenceScore,
+          analyzed.peakCoherence,
+          analyzed.pctLow,
+          analyzed.pctMedium,
+          analyzed.pctHigh,
+          analyzed.rmssdMs,
+          analyzed.avgHr,
+          analyzed.hrDropBpm,
+          analyzed.rsaSwingBpm,
+          analyzed.artifactCount,
+          input.isPartial ? 1 : 0,
+          input.isSimulated ? 1 : 0,
+          input.notes,
+        );
+
+      const sessionId = Number(res.lastInsertRowid);
+
+      const insertTimeline = this.db.prepare(
+        `INSERT INTO mind_timeline_points (
+          session_id, elapsed_second, instant_hr, coherence_score, coherence_zone, rmssd_window_ms
+        ) VALUES (?, ?, ?, ?, ?, ?)`,
+      );
+      for (const p of analyzed.timeline) {
+        insertTimeline.run(
+          sessionId,
+          p.elapsedSecond,
+          p.instantHr,
+          p.coherenceScore,
+          p.coherenceZone,
+          p.rmssdWindowMs,
+        );
+      }
+
+      const insertRr = this.db.prepare(
+        `INSERT INTO mind_rr_intervals (
+          session_id, beat_index, elapsed_ms, rr_ms, is_artifact
+        ) VALUES (?, ?, ?, ?, ?)`,
+      );
+      for (const b of analyzed.filteredBeats) {
+        insertRr.run(sessionId, b.beatIndex, b.elapsedMs, b.rrMs, b.isArtifact ? 1 : 0);
+      }
+
+      return sessionId;
+    });
+
+    return this.getMindSessionDetail(insertedId)!;
+  }
+
+  updateMindSessionNotes(id: number, notes: string): MindSessionSummary | null {
+    const res = this.db
+      .prepare('UPDATE mind_sessions SET notes = ? WHERE id = ?')
+      .run(notes, id);
+    if (res.changes === 0) return null;
+    const row = this.db
+      .prepare('SELECT * FROM mind_sessions WHERE id = ?')
+      .get(id) as Record<string, unknown>;
+    return this.mapMindSummaryRow(row);
+  }
+
+  deleteMindSession(id: number): boolean {
+    const res = this.db.prepare('DELETE FROM mind_sessions WHERE id = ?').run(id);
+    return Number(res.changes) > 0;
+  }
+
+  private mapMindSummaryRow(r: Record<string, unknown>): MindSessionSummary {
+    return {
+      id: Number(r.id),
+      mode: r.mode as MindSessionMode,
+      protocol: r.protocol as BreathProtocol,
+      targetBreathBpm:
+        r.target_breath_bpm !== null && r.target_breath_bpm !== undefined
+          ? Number(r.target_breath_bpm)
+          : null,
+      challengeLevel: r.challenge_level as ChallengeLevel,
+      timerType: r.timer_type as MindTimerType,
+      plannedDurationSeconds:
+        r.planned_duration_seconds !== null && r.planned_duration_seconds !== undefined
+          ? Number(r.planned_duration_seconds)
+          : null,
+      actualDurationSeconds: Number(r.actual_duration_seconds),
+      startedAt: String(r.started_at),
+      endedAt: String(r.ended_at),
+      coherenceScore: Number(r.coherence_score),
+      peakCoherence: Number(r.peak_coherence),
+      pctLow: Number(r.pct_low),
+      pctMedium: Number(r.pct_medium),
+      pctHigh: Number(r.pct_high),
+      rmssdMs: Number(r.rmssd_ms),
+      avgHr: Number(r.avg_hr),
+      hrDropBpm: Number(r.hr_drop_bpm),
+      rsaSwingBpm: Number(r.rsa_swing_bpm),
+      artifactCount: Number(r.artifact_count),
+      isPartial: Boolean(r.is_partial),
+      isSimulated: Boolean(r.is_simulated),
+      notes: String(r.notes ?? ''),
+    };
   }
 
   private mapStrengthSummaryRow(r: Record<string, unknown>): StrengthSessionSummary {

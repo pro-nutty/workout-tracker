@@ -1,5 +1,12 @@
 import type {
+  BreathProtocol,
   CardioSessionSummary,
+  ChallengeLevel,
+  MindSessionDetail,
+  MindSessionMode,
+  MindSessionSummary,
+  MindTimerType,
+  RawRrBeat,
   SettingsPublic,
   StrengthSessionDetail,
   StrengthSessionSummary,
@@ -12,6 +19,7 @@ export interface BootstrapPayload {
   templates: WorkoutTemplate[];
   strengthSessions: StrengthSessionSummary[];
   cardioSessions: CardioSessionSummary[];
+  mindSessions: MindSessionSummary[];
 }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -40,6 +48,12 @@ export const api = {
     concept2ClientSecret: string;
     concept2Environment: 'production' | 'development';
     showSimulated: boolean;
+    defaultBreathProtocol: BreathProtocol;
+    defaultBreathBpm: number;
+    defaultChallengeLevel: ChallengeLevel;
+    defaultMindDurationMin: number;
+    breathAudioEnabled: boolean;
+    coherenceChimesEnabled: boolean;
   }>) =>
     requestJson<SettingsPublic>('/api/settings', {
       method: 'PATCH',
@@ -118,6 +132,40 @@ export const api = {
 
   deleteCardioSession: (id: number) =>
     requestJson<{ deleted: boolean }>(`/api/cardio/sessions/${id}`, {
+      method: 'DELETE',
+    }),
+
+  createMindSession: (payload: {
+    mode: MindSessionMode;
+    protocol: BreathProtocol;
+    targetBreathBpm: number | null;
+    challengeLevel: ChallengeLevel;
+    timerType: MindTimerType;
+    plannedDurationSeconds: number | null;
+    actualDurationSeconds: number;
+    startedAt: string;
+    endedAt: string;
+    isPartial: boolean;
+    isSimulated: boolean;
+    notes: string;
+    rawRrBeats: RawRrBeat[];
+  }) =>
+    requestJson<MindSessionDetail>('/api/mind/sessions', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getMindSessionDetail: (id: number) =>
+    requestJson<MindSessionDetail>(`/api/mind/sessions/${id}`),
+
+  updateMindNotes: (id: number, notes: string) =>
+    requestJson<MindSessionSummary>(`/api/mind/sessions/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ notes }),
+    }),
+
+  deleteMindSession: (id: number) =>
+    requestJson<{ deleted: boolean }>(`/api/mind/sessions/${id}`, {
       method: 'DELETE',
     }),
 

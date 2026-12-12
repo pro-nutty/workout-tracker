@@ -32,6 +32,9 @@ import type {
   CardioDurationBucket,
   CardioSessionSummary,
   DateRangeFilter,
+  MindSessionDetail,
+  MindSessionMode,
+  MindSessionSummary,
   SettingsPublic,
   StrengthFilterTemplate,
   StrengthSessionDetail,
@@ -43,6 +46,8 @@ import { Concept2Modal } from './components/Concept2Modal.tsx';
 import { ConfigureWorkoutsModal } from './components/ConfigureWorkoutsModal.tsx';
 import { KpiStrip } from './components/KpiStrip.tsx';
 import { LiveEmomModal } from './components/LiveEmomModal.tsx';
+import { MindBreathDashboard } from './components/MindBreathDashboard.tsx';
+import { MindBreathModal } from './components/MindBreathModal.tsx';
 import {
   formatSplitPace500m,
   SessionDetailDrawer,
@@ -60,6 +65,8 @@ export function App() {
   const [templates, setTemplates] = useState<WorkoutTemplate[]>([]);
   const [strengthSessions, setStrengthSessions] = useState<StrengthSessionSummary[]>([]);
   const [cardioSessions, setCardioSessions] = useState<CardioSessionSummary[]>([]);
+  const [mindSessions, setMindSessions] = useState<MindSessionSummary[]>([]);
+  const [activeView, setActiveView] = useState<'conditioning' | 'mind'>('conditioning');
 
   // Filter states — Left Strength Panel
   const [strengthTemplateFilter, setStrengthTemplateFilter] =
@@ -75,6 +82,8 @@ export function App() {
   // Modal & Drawer states
   const [emomOpen, setEmomOpen] = useState(false);
   const [emomDefaultTpl, setEmomDefaultTpl] = useState<TemplateId>('A');
+  const [mindModalOpen, setMindModalOpen] = useState(false);
+  const [mindModalMode, setMindModalMode] = useState<MindSessionMode>('breath');
   const [configureOpen, setConfigureOpen] = useState(false);
   const [concept2ModalOpen, setConcept2ModalOpen] = useState(false);
   const [selectedSession, setSelectedSession] = useState<SelectedSessionTarget>(null);
@@ -93,6 +102,7 @@ export function App() {
         setTemplates(data.templates);
         setStrengthSessions(data.strengthSessions);
         setCardioSessions(data.cardioSessions);
+        setMindSessions(data.mindSessions);
 
         // Check URL query flags from Concept2 OAuth callback
         const params = new URLSearchParams(window.location.search);
@@ -294,70 +304,126 @@ export function App() {
       {/* Top Navigation & Action Bar — Option C (Editorial Athletic) */}
       <header className="sticky top-0 z-20 border-b border-zinc-800/70 bg-zinc-950/80 backdrop-blur-xl">
         <div className="mx-auto flex h-[72px] max-w-[1680px] items-center justify-between gap-4 px-6">
-          {/* Brand */}
-          <div className="flex items-center gap-3 min-w-0">
-            <span className="relative flex h-2.5 w-2.5 shrink-0">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60" />
-              <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-emerald-400" />
-            </span>
-            <span className="text-2xl font-black tracking-tight text-white truncate">Ergon</span>
-            <span className="hidden rounded-full border border-zinc-800 bg-zinc-900/60 px-3 py-0.5 text-xs font-medium text-zinc-400 sm:inline-block">
-              Conditioning Lab
-            </span>
+          {/* Brand + View Switcher */}
+          <div className="flex items-center gap-4 min-w-0">
+            <div className="flex items-center gap-3 min-w-0">
+              <span className="relative flex h-2.5 w-2.5 shrink-0">
+                <span
+                  className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-60 ${
+                    activeView === 'mind' ? 'bg-teal-400' : 'bg-emerald-400'
+                  }`}
+                />
+                <span
+                  className={`relative inline-flex h-2.5 w-2.5 rounded-full ${
+                    activeView === 'mind' ? 'bg-teal-400' : 'bg-emerald-400'
+                  }`}
+                />
+              </span>
+              <span className="text-2xl font-black tracking-tight text-white truncate">Ergon</span>
+              <span className="hidden rounded-full border border-zinc-800 bg-zinc-900/60 px-3 py-0.5 text-xs font-medium text-zinc-400 xl:inline-block">
+                Conditioning Lab
+              </span>
+            </div>
+
+            <nav
+              aria-label="Primary dashboard view"
+              className="inline-flex rounded-full border border-zinc-800 bg-zinc-900/80 p-1 text-sm"
+            >
+              <button
+                type="button"
+                onClick={() => setActiveView('conditioning')}
+                className={`rounded-full px-4 py-1 font-semibold transition ${
+                  activeView === 'conditioning'
+                    ? 'bg-zinc-800 text-white shadow-sm'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                Conditioning
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveView('mind')}
+                className={`rounded-full px-4 py-1 font-semibold transition ${
+                  activeView === 'mind'
+                    ? 'bg-zinc-800 text-teal-200 shadow-sm'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                Mind &amp; Breath
+              </button>
+            </nav>
           </div>
 
           {/* Primary Top-Bar Actions */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <button
-              type="button"
-              disabled={syncingC2}
-              onClick={handleSyncButtonClick}
-              className="inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium text-zinc-300 transition hover:bg-zinc-900 hover:text-white disabled:opacity-50"
-              title={
-                settings.concept2Connected
-                  ? `Incremental fetch from Concept2 Logbook API${
-                      settings.concept2LastSyncedAt
-                        ? ` (last synced ${new Date(settings.concept2LastSyncedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })})`
-                        : ''
-                    }`
-                  : 'Connect Concept2 OAuth or import CSV'
-              }
-            >
-              <RefreshCw
-                className={`h-4 w-4 text-cyan-400 ${syncingC2 ? 'animate-spin' : ''}`}
-              />
-              <span>Sync Concept2</span>
-            </button>
+            {activeView === 'conditioning' && (
+              <>
+                <button
+                  type="button"
+                  disabled={syncingC2}
+                  onClick={handleSyncButtonClick}
+                  className="inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium text-zinc-300 transition hover:bg-zinc-900 hover:text-white disabled:opacity-50"
+                  title={
+                    settings.concept2Connected
+                      ? `Incremental fetch from Concept2 Logbook API${
+                          settings.concept2LastSyncedAt
+                            ? ` (last synced ${new Date(settings.concept2LastSyncedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })})`
+                            : ''
+                        }`
+                      : 'Connect Concept2 OAuth or import CSV'
+                  }
+                >
+                  <RefreshCw
+                    className={`h-4 w-4 text-cyan-400 ${syncingC2 ? 'animate-spin' : ''}`}
+                  />
+                  <span>Sync Concept2</span>
+                </button>
 
-            <button
-              type="button"
-              onClick={() => setConfigureOpen(true)}
-              className="inline-flex items-center rounded-full px-4 py-2 text-sm font-medium text-zinc-300 transition hover:bg-zinc-900 hover:text-white"
-            >
-              Workouts
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setConfigureOpen(true)}
+                  className="inline-flex items-center rounded-full px-4 py-2 text-sm font-medium text-zinc-300 transition hover:bg-zinc-900 hover:text-white"
+                >
+                  Workouts
+                </button>
+              </>
+            )}
 
             <button
               type="button"
               onClick={() => setConcept2ModalOpen(true)}
-              aria-label="Concept2 OAuth, CSV & Zone 2 settings"
-              title="Concept2 OAuth, CSV Import & Zone 2 Settings"
+              aria-label="Settings, Concept2 OAuth & CSV"
+              title="Settings, Concept2 OAuth, CSV & Simulator toggle"
               className="rounded-full p-2.5 text-zinc-400 transition hover:bg-zinc-900 hover:text-white"
             >
               <Settings className="h-[18px] w-[18px]" />
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setEmomDefaultTpl(strengthTemplateFilter === 'B' ? 'B' : 'A');
-                setEmomOpen(true);
-              }}
-              className="ml-1 inline-flex items-center gap-2 rounded-full bg-white px-5 py-2 text-sm font-bold text-zinc-950 shadow-sm transition hover:bg-emerald-300"
-            >
-              <Play className="h-3.5 w-3.5 fill-current" />
-              <span>Start Strength</span>
-            </button>
+            {activeView === 'conditioning' ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setEmomDefaultTpl(strengthTemplateFilter === 'B' ? 'B' : 'A');
+                  setEmomOpen(true);
+                }}
+                className="ml-1 inline-flex items-center gap-2 rounded-full bg-white px-5 py-2 text-sm font-bold text-zinc-950 shadow-sm transition hover:bg-emerald-300"
+              >
+                <Play className="h-3.5 w-3.5 fill-current" />
+                <span>Start Strength</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setMindModalMode('breath');
+                  setMindModalOpen(true);
+                }}
+                className="ml-1 inline-flex items-center gap-2 rounded-full bg-white px-5 py-2 text-sm font-bold text-zinc-950 shadow-sm transition hover:bg-teal-300"
+              >
+                <Play className="h-3.5 w-3.5 fill-current" />
+                <span>Start Breath / Sit</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -382,6 +448,17 @@ export function App() {
       </header>
 
       {/* Main 50% / 50% Vertically Split Desktop Dashboard */}
+      {activeView === 'mind' ? (
+        <MindBreathDashboard
+          mindSessions={mindSessions}
+          showSimulated={showSim}
+          onStartMode={(m) => {
+            setMindModalMode(m);
+            setMindModalOpen(true);
+          }}
+          onSelectSession={(s) => setSelectedSession({ kind: 'mind', summary: s })}
+        />
+      ) : (
       <main className="mx-auto grid w-full max-w-[1680px] items-start grid-cols-1 gap-6 p-6 lg:grid-cols-2">
         {/* LEFT PANEL — STRENGTH (lbs / beat) */}
         <section className="relative overflow-hidden flex flex-col rounded-3xl border border-zinc-800/80 bg-gradient-to-b from-zinc-900/70 via-zinc-950/90 to-zinc-950 p-6 shadow-[0_20px_50px_-24px_rgba(0,0,0,0.9)]">
@@ -797,6 +874,7 @@ export function App() {
           />
         </section>
       </main>
+      )}
 
       {/* Modals & Drawers */}
       <LiveEmomModal
@@ -806,6 +884,17 @@ export function App() {
         onClose={() => setEmomOpen(false)}
         onSessionSaved={(saved: StrengthSessionDetail) => {
           setStrengthSessions((prev) => [...prev, saved]);
+        }}
+      />
+
+      <MindBreathModal
+        open={mindModalOpen}
+        initialMode={mindModalMode}
+        settings={settings}
+        onClose={() => setMindModalOpen(false)}
+        onSessionSaved={(saved: MindSessionDetail, updatedSettings?: SettingsPublic) => {
+          setMindSessions((prev) => [...prev, saved]);
+          if (updatedSettings) setSettings(updatedSettings);
         }}
       />
 
@@ -846,6 +935,13 @@ export function App() {
         }}
         onCardioDeleted={(id) => {
           setCardioSessions((prev) => prev.filter((s) => s.id !== id));
+        }}
+        onMindUpdated={(updated) => {
+          setMindSessions((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+          setSelectedSession({ kind: 'mind', summary: updated });
+        }}
+        onMindDeleted={(id) => {
+          setMindSessions((prev) => prev.filter((s) => s.id !== id));
         }}
       />
     </div>

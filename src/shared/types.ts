@@ -8,6 +8,62 @@ export type CardioCategory = 'steady_state' | 'intervals';
 export type CardioCategoryFilter = 'ALL' | CardioCategory;
 export type CardioDurationBucket = 'ALL' | 'UNDER_20M' | '20M_TO_45M' | 'OVER_45M';
 
+export type MindSessionMode = 'breath' | 'meditation';
+export type BreathProtocol =
+  | 'resonance_equal'
+  | 'extended_exhale'
+  | 'box'
+  | 'free'
+  | 'open_meditation';
+export type ChallengeLevel = 'standard' | 'high' | 'master';
+export type MindTimerType = 'countdown' | 'stopwatch';
+export type CoherenceZone = 'warmup' | 'low' | 'medium' | 'high';
+export type MindMetricToggle = 'coherence' | 'rmssd';
+
+export interface RawRrBeat {
+  elapsedMs: number;
+  rrMs: number;
+}
+
+export interface MindTimelinePoint {
+  elapsedSecond: number;
+  instantHr: number;
+  coherenceScore: number;
+  coherenceZone: CoherenceZone;
+  rmssdWindowMs: number;
+}
+
+export interface MindSessionSummary {
+  id: number;
+  mode: MindSessionMode;
+  protocol: BreathProtocol;
+  targetBreathBpm: number | null;
+  challengeLevel: ChallengeLevel;
+  timerType: MindTimerType;
+  plannedDurationSeconds: number | null;
+  actualDurationSeconds: number;
+  startedAt: string;
+  endedAt: string;
+  coherenceScore: number;
+  peakCoherence: number;
+  pctLow: number;
+  pctMedium: number;
+  pctHigh: number;
+  rmssdMs: number;
+  avgHr: number;
+  hrDropBpm: number;
+  rsaSwingBpm: number;
+  artifactCount: number;
+  isPartial: boolean;
+  isSimulated: boolean;
+  notes: string;
+}
+
+export interface MindSessionDetail extends MindSessionSummary {
+  timeline: MindTimelinePoint[];
+  rrCount: number;
+}
+
 export interface WorkoutTemplateSlot {
   slotIndex: number;
   exerciseName: string;
@@ -96,6 +152,12 @@ export interface SettingsPublic {
   concept2LastSyncedAt: string | null;
   showSimulated: boolean;
   skippedNoHrCount: number;
+  defaultBreathProtocol: BreathProtocol;
+  defaultBreathBpm: number;
+  defaultChallengeLevel: ChallengeLevel;
+  defaultMindDurationMin: number;
+  breathAudioEnabled: boolean;
+  coherenceChimesEnabled: boolean;
 }
 
 export interface KpiSummary {
@@ -170,4 +232,35 @@ export const UpdateSettingsSchema = z.object({
   concept2ClientSecret: z.string().trim().max(200).optional(),
   concept2Environment: z.enum(['production', 'development']).optional(),
   showSimulated: z.boolean().optional(),
+  defaultBreathProtocol: z
+    .enum(['resonance_equal', 'extended_exhale', 'box', 'free', 'open_meditation'])
+    .optional(),
+  defaultBreathBpm: z.number().min(4.5).max(7.0).optional(),
+  defaultChallengeLevel: z.enum(['standard', 'high', 'master']).optional(),
+  defaultMindDurationMin: z.number().int().min(1).max(120).optional(),
+  breathAudioEnabled: z.boolean().optional(),
+  coherenceChimesEnabled: z.boolean().optional(),
+});
+
+export const CreateMindSessionSchema = z.object({
+  mode: z.enum(['breath', 'meditation']),
+  protocol: z.enum(['resonance_equal', 'extended_exhale', 'box', 'free', 'open_meditation']),
+  targetBreathBpm: z.number().min(3).max(15).nullable().optional(),
+  challengeLevel: z.enum(['standard', 'high', 'master']).default('standard'),
+  timerType: z.enum(['countdown', 'stopwatch']).default('countdown'),
+  plannedDurationSeconds: z.number().int().min(60).nullable().optional(),
+  actualDurationSeconds: z.number().int().min(60),
+  startedAt: z.string().datetime(),
+  endedAt: z.string().datetime(),
+  isPartial: z.boolean().default(false),
+  isSimulated: z.boolean().default(false),
+  notes: z.string().max(2000).default(''),
+  rawRrBeats: z
+    .array(
+      z.object({
+        elapsedMs: z.number().min(0),
+        rrMs: z.number().min(150).max(3000),
+      }),
+    )
+    .min(20, 'At least 60 seconds of RR intervals are required to score HRV coherence.'),
 });

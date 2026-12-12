@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { parseHeartRateMeasurement } from '../shared/bleHeartRate.ts';
 import {
+  analyzeMindSession,
+  classifyCoherenceZone,
+  computeMindKpi,
+  computeRmssd,
+  filterRrArtifacts,
+  formatShortMindDesc,
+} from '../shared/hrv.ts';
+import {
   calculateCardioYield,
   calculateStrengthYield,
   calculateTemplateTargetTonnage,
@@ -408,5 +416,184 @@ describe('SQLite Repository & Hono API end-to-end integration', () => {
         process.env.ERGON_DB_PATH = prev;
       }
     }
+  });
+
+  it('persists and retrieves Mind & Breath sessions via Hono API', async () => {
+    const repo = new ErgonRepository(':memory:');
+    const app = createApiApp(repo);
+
+    // Synthesize 150s of clean 0.1Hz (6 bpm) resonant breathing RR beats
+    const rawRrBeats: Array<{ elapsedMs: number; rrMs: number }> = [];
+    let tMs = 0;
+    while (tMs < 150_000) {
+      const hr = 65 + Math.sin(2 * Math.PI * 0.1 * (tMs / 1000)) * 10;
+      const rrMs = 60000 / hr;
+      tMs += rrMs;
+      rawRrBeats.push({ elapsedMs: Math.round(tMs), rrMs: Number(rrMs.toFixed(1)) });
+    }
+
+    const createResp = await app.request('http://localhost:5173/api/mind/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'breath',
+        protocol: 'resonance_equal',
+        targetBreathBpm: 6.0,
+        challengeLevel: 'standard',
+        timerType: 'countdown',
+        plannedDurationSeconds: 150,
+        actualDurationSeconds: 150,
+        startedAt: '2026-12-11T17:00:00.000Z',
+        endedAt: '2026-12-11T17:02:30.000Z',
+        isPartial: false,
+        isSimulated: false,
+        notes: 'Smooth 6 bpm resonance',
+        rawRrBeats,
+      }),
+    });
+    expect(createResp.status).toBe(201);
+    const created = await createResp.json();
+    expect(created.coherenceScore).toBeGreaterThanOrEqual(75);
+    expect(created.pctHigh).toBeGreaterThanOrEqual(80);
+    expect(created.rmssdMs).toBeGreaterThan(20);
+    expect(created.timeline.length).toBe(150);
+    expect(created.rrCount).toBe(rawRrBeats.length);
+
+    const bootResp = await app.request('http://localhost:5173/api/bootstrap');
+    const boot = await bootResp.json();
+    expect(boot.mindSessions).toHaveLength(1);
+    expect(boot.settings.defaultBreathBpm).toBe(5.5);
+
+    const patchResp = await app.request(`http://localhost:5173/api/mind/sessions/${created.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ notes: 'Updated reflection' }),
+    });
+    expect(patchResp.status).toBe(200);
+    expect((await patchResp.json()).notes).toBe('Updated reflection');
+
+    const delResp = await app.request(`http://localhost:5173/api/mind/sessions/${created.id}`, {
+      method: 'DELETE',
+    });
+    expect(delResp.status).toBe(200);
+    expect(repo.listMindSessions()).toHaveLength(0);
+
+    repo.close();
+  });
+});
+
+describe('Mind & Breath HRV DSP engine (artifact filter, FFT coherence, RMSSD, KPIs)', () => {
+  it('filters ectopic/posture RR artifacts and prevents fake RMSSD spikes', () => {
+    const raw = [
+      { elapsedMs: 900, rrMs: 900 },
+      { elapsedMs: 1810, rrMs: 910 },
+      { elapsedMs: 2700, rrMs: 890 },
+      { elapsedMs: 3050, rrMs: 350 }, // Sudden posture/ectopic artifact (>20% jump)
+      { elapsedMs: 3955, rrMs: 905 },
+      { elapsedMs: 4850, rrMs: 895 },
+    ];
+    const filtered = filterRrArtifacts(raw);
+    expect(filtered[3].isArtifact).toBe(true);
+    expect(filtered[3].cleanRrMs).toBeCloseTo(897.5, 1);
+
+    const rmssd = computeRmssd(filtered);
+    // Clean pairs differ by ~10-20ms; without filtering, the 350ms artifact would blow RMSSD to >300ms
+    expect(rmssd).toBeGreaterThan(5);
+    expect(rmssd).toBeLessThan(30);
+  });
+
+  it('distinguishes coherent 0.1Hz resonance breathing from chaotic HR and flatlines', () => {
+    // 1. Clean 0.1Hz sine wave -> High Coherence
+    const coherentBeats: Array<{ elapsedMs: number; rrMs: number }> = [];
+    let t1 = 0;
+    while (t1 < 140_000) {
+      const hr = 64 + Math.sin(2 * Math.PI * 0.1 * (t1 / 1000)) * 9;
+      const rr = 60000 / hr;
+      t1 += rr;
+      coherentBeats.push({ elapsedMs: t1, rrMs: rr });
+    }
+    const coherentRes = analyzeMindSession(coherentBeats, 140, 'standard');
+    expect(coherentRes.coherenceScore).toBeGreaterThanOrEqual(75);
+    expect(coherentRes.rsaSwingBpm).toBeGreaterThan(14);
+
+    // 2. Multi-frequency irregular signal -> significantly lower coherence
+    const noisyBeats: Array<{ elapsedMs: number; rrMs: number }> = [];
+    let t2 = 0;
+    let idx = 0;
+    while (t2 < 140_000) {
+      const s = t2 / 1000;
+      const hr =
+        72 +
+        Math.sin(2 * Math.PI * 0.03 * s) * 3 +
+        Math.sin(2 * Math.PI * 0.19 * s) * 3 +
+        Math.sin(2 * Math.PI * 0.34 * s) * 4 +
+        ((idx % 3) - 1) * 3.5;
+      const rr = 60000 / hr;
+      t2 += rr;
+      idx++;
+      noisyBeats.push({ elapsedMs: t2, rrMs: rr });
+    }
+    const noisyRes = analyzeMindSession(noisyBeats, 140, 'standard');
+    expect(noisyRes.coherenceScore).toBeLessThan(45);
+
+    // 3. Flatline HR -> scores 0 (no fake coherence)
+    const flatBeats = Array.from({ length: 140 }, (_, i) => ({
+      elapsedMs: (i + 1) * 1000,
+      rrMs: 1000,
+    }));
+    const flatRes = analyzeMindSession(flatBeats, 140, 'standard');
+    expect(flatRes.coherenceScore).toBe(0);
+
+    // 4. Challenge Levels tighten zones without changing underlying 0-100 score
+    expect(classifyCoherenceZone(60, 'standard')).toBe('high');
+    expect(classifyCoherenceZone(60, 'high')).toBe('medium');
+    expect(classifyCoherenceZone(60, 'master')).toBe('medium');
+    expect(classifyCoherenceZone(80, 'master')).toBe('high');
+  });
+
+  it('computes Mind 30-day rolling KPI strictly within the same mode and formats short desc', () => {
+    const mk = (overrides: Record<string, unknown>) => ({
+      id: 1,
+      mode: 'meditation' as const,
+      protocol: 'open_meditation' as const,
+      targetBreathBpm: null,
+      challengeLevel: 'standard' as const,
+      timerType: 'countdown' as const,
+      plannedDurationSeconds: 600,
+      actualDurationSeconds: 600,
+      startedAt: '2026-12-01T08:00:00Z',
+      endedAt: '2026-12-01T08:10:00Z',
+      coherenceScore: 50,
+      peakCoherence: 68,
+      pctLow: 25,
+      pctMedium: 35,
+      pctHigh: 40,
+      rmssdMs: 48,
+      avgHr: 64,
+      hrDropBpm: 3.5,
+      rsaSwingBpm: 8.2,
+      artifactCount: 0,
+      isPartial: false,
+      isSimulated: false,
+      notes: '',
+      ...overrides,
+    });
+
+    const sessions = [
+      // Breath session at 88 coherence must NOT pollute Meditation baseline
+      mk({ id: 1, mode: 'breath', protocol: 'resonance_equal', targetBreathBpm: 5.5, coherenceScore: 88 }),
+      // Meditation baseline at 50
+      mk({ id: 2, mode: 'meditation', startedAt: '2026-12-04T08:00:00Z', coherenceScore: 50 }),
+      // Simulated meditation at 90 must NOT pollute baseline
+      mk({ id: 3, mode: 'meditation', startedAt: '2026-12-06T08:00:00Z', coherenceScore: 90, isSimulated: true }),
+      // Latest Meditation at 60 (+20% vs 50)
+      mk({ id: 4, mode: 'meditation', startedAt: '2026-12-10T08:00:00Z', coherenceScore: 60 }),
+    ];
+
+    const kpi = computeMindKpi(sessions, 'meditation', 'coherence', false);
+    expect(kpi.latestYield).toBe(60);
+    expect(kpi.rolling30dAvg).toBe(50);
+    expect(kpi.deltaPct).toBe(20);
+    expect(formatShortMindDesc(sessions[0])).toBe('Resonance 5.5 bpm (10:00) · 88 coh · 48 ms');
   });
 });

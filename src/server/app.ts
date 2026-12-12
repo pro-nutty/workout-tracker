@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import {
+  CreateMindSessionSchema,
   CreateStrengthSessionSchema,
   UpdateSessionNotesSchema,
   UpdateSettingsSchema,
@@ -37,6 +38,7 @@ export function createApiApp(
       templates: repo.getTemplates(),
       strengthSessions: repo.listStrengthSessions(),
       cardioSessions: repo.listCardioSessions(),
+      mindSessions: repo.listMindSessions(),
     });
   });
 
@@ -131,6 +133,51 @@ export function createApiApp(
     if (!Number.isInteger(id)) return c.json({ error: 'Invalid session ID' }, 400);
     const deleted = repo.deleteCardioSession(id);
     if (!deleted) return c.json({ error: 'Cardio session not found' }, 404);
+    return c.json({ deleted: true });
+  });
+
+  // Mind & Breath (Meditation & HRV Coherence)
+  app.get('/api/mind/sessions', (c) => c.json(repo.listMindSessions()));
+
+  app.get('/api/mind/sessions/:id', (c) => {
+    const id = Number(c.req.param('id'));
+    if (!Number.isInteger(id)) return c.json({ error: 'Invalid session ID' }, 400);
+    const detail = repo.getMindSessionDetail(id);
+    if (!detail) return c.json({ error: 'Mind session not found' }, 404);
+    return c.json(detail);
+  });
+
+  app.post('/api/mind/sessions', async (c) => {
+    const body = await c.req.json();
+    const parsed = CreateMindSessionSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json(
+        { error: parsed.error.issues[0]?.message ?? 'Invalid mind session payload' },
+        400,
+      );
+    }
+    const created = repo.createMindSession(parsed.data);
+    return c.json(created, 201);
+  });
+
+  app.patch('/api/mind/sessions/:id', async (c) => {
+    const id = Number(c.req.param('id'));
+    if (!Number.isInteger(id)) return c.json({ error: 'Invalid session ID' }, 400);
+    const body = await c.req.json();
+    const parsed = UpdateSessionNotesSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid notes payload' }, 400);
+    }
+    const updated = repo.updateMindSessionNotes(id, parsed.data.notes);
+    if (!updated) return c.json({ error: 'Mind session not found' }, 404);
+    return c.json(updated);
+  });
+
+  app.delete('/api/mind/sessions/:id', (c) => {
+    const id = Number(c.req.param('id'));
+    if (!Number.isInteger(id)) return c.json({ error: 'Invalid session ID' }, 400);
+    const deleted = repo.deleteMindSession(id);
+    if (!deleted) return c.json({ error: 'Mind session not found' }, 404);
     return c.json({ deleted: true });
   });
 
