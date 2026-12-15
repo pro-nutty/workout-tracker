@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import type { WorkoutJournalEvent } from '../shared/journal.ts';
 import {
   CreateMindSessionSchema,
   CreateStrengthSessionSchema,
@@ -14,12 +15,14 @@ import {
   syncConcept2Workouts,
 } from './concept2.ts';
 import type { ErgonRepository } from './db.ts';
+import { WorkoutJournalStore } from './journal.ts';
 
 export function createApiApp(
   repo: ErgonRepository,
-  opts?: { fetchImpl?: typeof fetch },
+  opts?: { fetchImpl?: typeof fetch; journalStore?: WorkoutJournalStore },
 ): Hono {
   const app = new Hono();
+  const journalStore = opts?.journalStore ?? WorkoutJournalStore.forDatabasePath(repo.dbPath);
   let lastOAuthRedirectUri: string | null = null;
 
   const resolveRedirectUri = (reqUrl: string, explicitOrigin?: string | null): string => {
@@ -39,7 +42,64 @@ export function createApiApp(
       strengthSessions: repo.listStrengthSessions(),
       cardioSessions: repo.listCardioSessions(),
       mindSessions: repo.listMindSessions(),
+      pendingJournals: journalStore.listRecoveredSessions(),
     });
+  });
+
+  // Raw Workout Event Journals (append-only NDJSON WAL for zero data loss)
+  app.get('/api/journals', (c) => {
+    return c.json(journalStore.listRecoveredSessions());
+  });
+
+  app.post('/api/journals/:journalId/events', async (c) => {
+    const journalId = c.req.param('journalId');
+    if (!journalStore.isValidJournalId(journalId)) {
+      return c.json({ error: 'Invalid journalId' }, 400);
+    }
+    let body: unknown;
+    try {
+      const rawText = await c.req.text();
+      body = JSON.parse(rawText);
+    } catch {
+      return c.json({ error: 'Invalid JSON body' }, 400);
+    }
+    const events = (body as { events?: unknown })?.events;
+    if (!Array.isArray(events)) {
+      return c.json({ error: 'events array is required' }, 400);
+    }
+    const validEvents = events.filter(
+      (e): e is WorkoutJournalEvent =>
+        Boolean(e) && typeof e === 'object' && typeof (e as { type?: unknown }).type === 'string',
+    );
+    const appended = journalStore.appendEvents(journalId, validEvents);
+    return c.json({ ok: true, appended });
+  });
+
+  app.get('/api/journals/:journalId/raw', (c) => {
+    const journalId = c.req.param('journalId');
+    if (!journalStore.isValidJournalId(journalId)) {
+      return c.json({ error: 'Invalid journalId' }, 400);
+    }
+    const raw = journalStore.readRawNdjson(journalId);
+    if (raw === null) {
+      return c.json({ error: 'Journal not found' }, 404);
+    }
+    return new Response(raw, {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/x-ndjson; charset=utf-8',
+        'Content-Disposition': `attachment; filename="${journalId}.ndjson"`,
+      },
+    });
+  });
+
+  app.delete('/api/journals/:journalId', (c) => {
+    const journalId = c.req.param('journalId');
+    if (!journalStore.isValidJournalId(journalId)) {
+      return c.json({ error: 'Invalid journalId' }, 400);
+    }
+    const deleted = journalStore.deleteJournal(journalId);
+    return c.json({ deleted });
   });
 
   app.get('/api/settings', (c) => c.json(repo.getPublicSettings()));
@@ -92,6 +152,13 @@ export function createApiApp(
       return c.json({ error: msg }, 400);
     }
     const created = repo.createStrengthSession(parsed.data);
+    // Only clean up the raw event journal AFTER verifying the session exists in SQLite
+    if (parsed.data.journalId) {
+      const verified = repo.getStrengthSessionDetail(created.id);
+      if (verified && verified.id === created.id) {
+        journalStore.deleteJournal(parsed.data.journalId);
+      }
+    }
     return c.json(created, 201);
   });
 
@@ -163,6 +230,13 @@ export function createApiApp(
       return c.json({ error: msg }, 400);
     }
     const created = repo.createMindSession(parsed.data);
+    // Only clean up the raw event journal AFTER verifying the session exists in SQLite
+    if (parsed.data.journalId) {
+      const verified = repo.getMindSessionDetail(created.id);
+      if (verified && verified.id === created.id) {
+        journalStore.deleteJournal(parsed.data.journalId);
+      }
+    }
     return c.json(created, 201);
   });
 

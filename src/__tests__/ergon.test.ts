@@ -1,6 +1,10 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildFourWeekActivityGrid, toLocalDateKey } from '../shared/activityRibbon.ts';
 import { parseHeartRateMeasurement } from '../shared/bleHeartRate.ts';
+import { parseNdjsonEvents, reconstructJournalSession } from '../shared/journal.ts';
 import {
   analyzeMindSession,
   classifyCoherenceZone,
@@ -25,6 +29,7 @@ import type { StrengthSessionSummary } from '../shared/types.ts';
 import { createApiApp } from '../server/app.ts';
 import { mapConcept2ApiResult, parseConcept2Csv } from '../server/concept2.ts';
 import { ErgonRepository } from '../server/db.ts';
+import { WorkoutJournalStore } from '../server/journal.ts';
 
 describe('Polar BLE 0x2A37 Heart Rate Measurement parser', () => {
   it('parses 8-bit BPM with Polar RR intervals (1/1024s units) and sensor contact', () => {
@@ -898,5 +903,191 @@ describe('4-Week Activity Ribbon Grid (3 x 28)', () => {
     expect(grid.totalSessions).toBe(6);
     // Minutes: 20 + 20 + 30 + 10 + 15 + 10 = 105m
     expect(grid.totalMinutes).toBe(105);
+  });
+});
+
+describe('Crash-proof raw workout event journal & post-DB-commit cleanup', () => {
+  it('reconstructs interrupted mid-workout strength telemetry and tolerates a truncated trailing NDJSON line', () => {
+    const journalId = 'str_20261214180000_crash01';
+    const rawNdjson = [
+      JSON.stringify({
+        type: 'session_start',
+        ts: '2026-12-14T18:00:00.000Z',
+        journalId,
+        kind: 'strength',
+        startedAt: '2026-12-14T18:00:00.000Z',
+        isSimulated: false,
+        templateId: 'B',
+        templateNameSnapshot: 'Workout B — Split Squat & 1-Arm Row',
+        intervalSeconds: 60,
+        plannedRounds: 4,
+        initialRounds: [
+          { roundNumber: 1, exerciseName: 'RFE Split Squat', plannedReps: 10, completedReps: 10, weightLbs: 35, tonnageLbs: 350, isRest: false },
+          { roundNumber: 2, exerciseName: '1-Arm Row', plannedReps: 10, completedReps: 10, weightLbs: 44, tonnageLbs: 440, isRest: false },
+          { roundNumber: 3, exerciseName: 'RFE Split Squat', plannedReps: 10, completedReps: 10, weightLbs: 35, tonnageLbs: 350, isRest: false },
+          { roundNumber: 4, exerciseName: '1-Arm Row', plannedReps: 10, completedReps: 10, weightLbs: 44, tonnageLbs: 440, isRest: false },
+        ],
+      }),
+      JSON.stringify({ type: 'round_start', ts: '2026-12-14T18:00:00.000Z', roundNumber: 1, elapsedSecond: 0, emomElapsedMs: 0 }),
+      JSON.stringify({ type: 'hr_sample', ts: '2026-12-14T18:00:10.000Z', elapsedSecond: 10, bpm: 120, rrIntervalsMs: [500] }),
+      JSON.stringify({ type: 'round_start', ts: '2026-12-14T18:01:00.000Z', roundNumber: 2, elapsedSecond: 60, emomElapsedMs: 60000 }),
+      JSON.stringify({ type: 'round_adjust', ts: '2026-12-14T18:01:25.000Z', roundNumber: 2, completedReps: 8, weightLbs: 44, elapsedSecond: 85 }),
+      JSON.stringify({ type: 'hr_sample', ts: '2026-12-14T18:01:30.000Z', elapsedSecond: 90, bpm: 140, rrIntervalsMs: [428.5] }),
+      '{"type":"hr_sample","ts":"2026-12-14T18:01:31.000Z","elap', // Simulated power-loss truncated trailing line
+    ].join('\n');
+
+    const events = parseNdjsonEvents(rawNdjson);
+    expect(events).toHaveLength(6);
+
+    const recovered = reconstructJournalSession(journalId, events);
+    expect(recovered).not.toBeNull();
+    expect(recovered?.kind).toBe('strength');
+    if (recovered?.kind !== 'strength') throw new Error('Expected strength journal');
+
+    expect(recovered.wasInterrupted).toBe(true);
+    expect(recovered.isPartial).toBe(true);
+    expect(recovered.completedRounds).toBe(2);
+    expect(recovered.wallDurationSeconds).toBe(91);
+    expect(recovered.rawHrReadings).toHaveLength(2);
+    // Round 2 adjusted to 8 reps, unreached rounds 3 & 4 zeroed out
+    expect(recovered.rounds[0].completedReps).toBe(10);
+    expect(recovered.rounds[1].completedReps).toBe(8);
+    expect(recovered.rounds[2].completedReps).toBe(0);
+    expect(recovered.rounds[3].completedReps).toBe(0);
+    expect(recovered.previewTonnageLbs).toBe(350 + 8 * 44);
+  });
+
+  it('persists raw NDJSON journal on disk, preserves it on failed DB save, and cleans up ONLY after confirmed DB commit', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ergon-journal-test-'));
+    try {
+      const dbPath = path.join(tmpDir, 'ergon.db');
+      const repo = new ErgonRepository(dbPath);
+      const journalStore = WorkoutJournalStore.forDatabasePath(dbPath);
+      const app = createApiApp(repo, { journalStore });
+
+      const journalId = 'str_20261214180500_e2etest';
+      const expectedFile = path.join(tmpDir, 'workout-journal', `${journalId}.ndjson`);
+
+      // 1. Stream raw events (including text/plain payload like navigator.sendBeacon)
+      const appendResp = await app.request(
+        `http://localhost:5173/api/journals/${journalId}/events`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain' },
+          body: JSON.stringify({
+            events: [
+              {
+                type: 'session_start',
+                ts: '2026-12-14T18:05:00.000Z',
+                journalId,
+                kind: 'strength',
+                startedAt: '2026-12-14T18:05:00.000Z',
+                isSimulated: false,
+                templateId: 'B',
+                templateNameSnapshot: 'Workout B — Split Squat & 1-Arm Row',
+                intervalSeconds: 60,
+                plannedRounds: 2,
+                initialRounds: [
+                  { roundNumber: 1, exerciseName: 'RFE Split Squat', plannedReps: 10, completedReps: 10, weightLbs: 35, tonnageLbs: 350, isRest: false },
+                  { roundNumber: 2, exerciseName: '1-Arm Row', plannedReps: 10, completedReps: 10, weightLbs: 44, tonnageLbs: 440, isRest: false },
+                ],
+              },
+              { type: 'hr_sample', ts: '2026-12-14T18:05:05.000Z', elapsedSecond: 5, bpm: 130, rrIntervalsMs: [461.5] },
+              {
+                type: 'session_finish',
+                ts: '2026-12-14T18:07:00.000Z',
+                kind: 'strength',
+                endedAt: '2026-12-14T18:07:00.000Z',
+                wallDurationSeconds: 120,
+                completedRounds: 2,
+                isPartial: false,
+                rounds: [
+                  { roundNumber: 1, exerciseName: 'RFE Split Squat', plannedReps: 10, completedReps: 10, weightLbs: 35, tonnageLbs: 350, isRest: false },
+                  { roundNumber: 2, exerciseName: '1-Arm Row', plannedReps: 10, completedReps: 10, weightLbs: 44, tonnageLbs: 440, isRest: false },
+                ],
+              },
+            ],
+          }),
+        },
+      );
+      expect(appendResp.status).toBe(200);
+      expect(fs.existsSync(expectedFile)).toBe(true);
+
+      // 2. Bootstrap & /api/journals expose the unsaved recovered session
+      const bootResp = await app.request('http://localhost:5173/api/bootstrap');
+      const boot = await bootResp.json();
+      expect(boot.pendingJournals).toHaveLength(1);
+      expect(boot.pendingJournals[0].journalId).toBe(journalId);
+
+      // 3. Failed DB save (e.g. validation error) MUST NOT delete the raw NDJSON journal!
+      const badSave = await app.request('http://localhost:5173/api/strength/sessions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          templateId: 'B',
+          templateNameSnapshot: 'Workout B',
+          startedAt: '2026-12-14T18:05:00.000Z',
+          endedAt: '2026-12-14T18:07:00.000Z',
+          wallDurationSeconds: 120,
+          plannedRounds: 2,
+          completedRounds: 2,
+          isPartial: false,
+          isSimulated: false,
+          notes: '',
+          journalId,
+          rounds: [], // Invalid: min 1 round
+          rawHrReadings: [{ elapsedSecond: 5, bpm: 130 }],
+        }),
+      });
+      expect(badSave.status).toBe(400);
+      expect(fs.existsSync(expectedFile)).toBe(true);
+
+      // 4. Raw NDJSON download works while pending
+      const rawResp = await app.request(`http://localhost:5173/api/journals/${journalId}/raw`);
+      expect(rawResp.status).toBe(200);
+      expect(await rawResp.text()).toContain('"session_start"');
+
+      // 5. Successful DB save with journalId persists to SQLite AND THEN cleans up the NDJSON file
+      const goodSave = await app.request('http://localhost:5173/api/strength/sessions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          templateId: 'B',
+          templateNameSnapshot: 'Workout B — Split Squat & 1-Arm Row',
+          startedAt: '2026-12-14T18:05:00.000Z',
+          endedAt: '2026-12-14T18:07:00.000Z',
+          wallDurationSeconds: 120,
+          plannedRounds: 2,
+          completedRounds: 2,
+          isPartial: false,
+          isSimulated: false,
+          notes: 'Saved cleanly',
+          journalId,
+          rounds: [
+            { roundNumber: 1, exerciseName: 'RFE Split Squat', plannedReps: 10, completedReps: 10, weightLbs: 35, isRest: false },
+            { roundNumber: 2, exerciseName: '1-Arm Row', plannedReps: 10, completedReps: 10, weightLbs: 44, isRest: false },
+          ],
+          rawHrReadings: [{ elapsedSecond: 5, bpm: 130, rrIntervalsMs: [461.5] }],
+        }),
+      });
+      expect(goodSave.status).toBe(201);
+      const savedSession = await goodSave.json();
+      expect(repo.getStrengthSessionDetail(savedSession.id)).not.toBeNull();
+      expect(fs.existsSync(expectedFile)).toBe(false);
+
+      const listAfter = await app.request('http://localhost:5173/api/journals');
+      expect(await listAfter.json()).toHaveLength(0);
+
+      // 6. Rejects path-traversal journalIds
+      const traversalResp = await app.request(
+        'http://localhost:5173/api/journals/..%2Fevil/events',
+        { method: 'POST', body: JSON.stringify({ events: [] }) },
+      );
+      expect(traversalResp.status).toBe(400);
+
+      repo.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

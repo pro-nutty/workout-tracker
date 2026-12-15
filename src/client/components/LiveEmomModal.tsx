@@ -8,6 +8,7 @@ import {
   Heart,
   Pause,
   Play,
+  ShieldCheck,
   Square,
   Volume2,
   VolumeX,
@@ -21,6 +22,8 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { generateJournalId } from '../../shared/journal.ts';
+import type { RecoveredStrengthSession } from '../../shared/journal.ts';
 import {
   BLE_DROPOUT_WARNING_SECONDS,
   calculateStrengthYield,
@@ -43,13 +46,17 @@ import {
 } from '../lib/heartRateMonitor.ts';
 import type { HrConnectionStatus } from '../lib/heartRateMonitor.ts';
 import { ScreenWakeLockManager } from '../lib/wakeLock.ts';
+import { deleteLocalJournal, WorkoutJournalWriter } from '../lib/workoutJournal.ts';
+import type { JournalSyncStatus } from '../lib/workoutJournal.ts';
 
 interface LiveEmomModalProps {
   open: boolean;
   templates: WorkoutTemplate[];
   initialTemplateId?: TemplateId;
+  recoveredSession?: RecoveredStrengthSession | null;
   onClose: () => void;
   onSessionSaved: (session: StrengthSessionDetail) => void;
+  onJournalChanged?: () => void;
 }
 
 type RunnerPhase = 'setup' | 'active' | 'summary';
@@ -58,12 +65,15 @@ export function LiveEmomModal({
   open,
   templates,
   initialTemplateId = 'A',
+  recoveredSession = null,
   onClose,
   onSessionSaved,
+  onJournalChanged,
 }: LiveEmomModalProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const hrControllerRef = useRef<HeartRateController | null>(null);
   const wakeLockRef = useRef<ScreenWakeLockManager | null>(null);
+  const journalWriterRef = useRef<WorkoutJournalWriter | null>(null);
 
   const [phase, setPhase] = useState<RunnerPhase>('setup');
   const [selectedTemplateId, setSelectedTemplateId] = useState<TemplateId>(initialTemplateId);
@@ -82,13 +92,20 @@ export function LiveEmomModal({
   const [emomElapsedMs, setEmomElapsedMs] = useState(0);
   const [adjustingPrevRound, setAdjustingPrevRound] = useState(false);
 
-  // Summary state
+  // Summary & journal state
   const [startedAtIso, setStartedAtIso] = useState('');
   const [endedAtIso, setEndedAtIso] = useState('');
   const [finalWallSeconds, setFinalWallSeconds] = useState(1);
+  const [sessionTemplateName, setSessionTemplateName] = useState('');
+  const [sessionPlannedRounds, setSessionPlannedRounds] = useState(20);
+  const [sessionIsSimulated, setSessionIsSimulated] = useState(false);
   const [completedRoundCount, setCompletedRoundCount] = useState(0);
   const [isPartialSession, setIsPartialSession] = useState(false);
   const [rawReadingsSnapshot, setRawReadingsSnapshot] = useState<RawHrReading[]>([]);
+  const [activeJournalId, setActiveJournalId] = useState<string | null>(null);
+  const [journalStatus, setJournalStatus] = useState<JournalSyncStatus>('synced');
+  const [isRecoveredMode, setIsRecoveredMode] = useState(false);
+  const [recoveredWasInterrupted, setRecoveredWasInterrupted] = useState(false);
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -96,6 +113,7 @@ export function LiveEmomModal({
   // High-precision mutable refs for drift-free wall-clock & EMOM timers
   const phaseRef = useRef<RunnerPhase>('setup');
   const isPausedRef = useRef(false);
+  const roundsRef = useRef<StrengthSessionRound[]>([]);
   const wallStartPerfRef = useRef(0);
   const emomAccumBeforePauseMsRef = useRef(0);
   const emomResumePerfRef = useRef(0);
@@ -106,6 +124,7 @@ export function LiveEmomModal({
 
   phaseRef.current = phase;
   isPausedRef.current = isPaused;
+  roundsRef.current = rounds;
   liveBpmRef.current = liveBpm;
 
   const selectedTemplate = useMemo(
@@ -113,22 +132,86 @@ export function LiveEmomModal({
     [templates, selectedTemplateId],
   );
 
-  // Open / close native <dialog>
+  // Open / close native <dialog> (supports fresh setup OR direct recovery to summary)
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
     if (open && !dialog.open) {
-      setSelectedTemplateId(initialTemplateId);
-      setPhase('setup');
+      journalWriterRef.current?.stop();
+      journalWriterRef.current = null;
       setBleError(null);
       setSaveError(null);
-      setNotes('');
       setConfirmEndEarly(false);
+
+      if (recoveredSession) {
+        setSelectedTemplateId(recoveredSession.templateId);
+        setSessionTemplateName(recoveredSession.templateNameSnapshot);
+        setSessionPlannedRounds(recoveredSession.plannedRounds);
+        setSessionIsSimulated(recoveredSession.isSimulated);
+        setStartedAtIso(recoveredSession.startedAt);
+        setEndedAtIso(recoveredSession.endedAt);
+        setFinalWallSeconds(Math.max(1, recoveredSession.wallDurationSeconds));
+        setCompletedRoundCount(recoveredSession.completedRounds);
+        setIsPartialSession(recoveredSession.isPartial);
+        setRounds(recoveredSession.rounds);
+        roundsRef.current = recoveredSession.rounds;
+        setRawReadingsSnapshot(
+          recoveredSession.rawHrReadings.length > 0
+            ? recoveredSession.rawHrReadings
+            : [{ elapsedSecond: 0, bpm: 110 }],
+        );
+        setNotes(recoveredSession.notes);
+        setActiveJournalId(recoveredSession.journalId);
+        setJournalStatus('synced');
+        setIsRecoveredMode(true);
+        setRecoveredWasInterrupted(recoveredSession.wasInterrupted);
+        setSaveError(
+          recoveredSession.lastSaveError
+            ? `Previous save failed: ${recoveredSession.lastSaveError}`
+            : null,
+        );
+        journalWriterRef.current = new WorkoutJournalWriter(recoveredSession.journalId, {
+          onStatusChange: setJournalStatus,
+        });
+        setPhase('summary');
+      } else {
+        setSelectedTemplateId(initialTemplateId);
+        setSessionTemplateName('');
+        setSessionPlannedRounds(20);
+        setSessionIsSimulated(false);
+        setActiveJournalId(null);
+        setJournalStatus('synced');
+        setIsRecoveredMode(false);
+        setRecoveredWasInterrupted(false);
+        setNotes('');
+        setPhase('setup');
+      }
       dialog.showModal();
     } else if (!open && dialog.open) {
+      journalWriterRef.current?.stop();
+      journalWriterRef.current = null;
       dialog.close();
     }
-  }, [open, initialTemplateId]);
+  }, [open, initialTemplateId, recoveredSession]);
+
+  // Guard against accidental tab close/reload and flush buffered journal events via sendBeacon
+  useEffect(() => {
+    if (!open || phase === 'setup') return;
+    const handlePageHide = () => {
+      journalWriterRef.current?.flushOnPageHide();
+    };
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      journalWriterRef.current?.flushOnPageHide();
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [open, phase]);
 
   // Initialize BLE/Simulator controller while modal is open
   useEffect(() => {
@@ -155,6 +238,14 @@ export function LiveEmomModal({
             elapsedSecond: wallSec,
             bpm: sample.bpm,
             rrIntervalsMs: sample.rrIntervalsMs,
+          });
+          journalWriterRef.current?.record({
+            type: 'hr_sample',
+            ts: new Date().toISOString(),
+            elapsedSecond: wallSec,
+            bpm: sample.bpm,
+            ...(sample.rrIntervalsMs.length > 0 ? { rrIntervalsMs: sample.rrIntervalsMs } : {}),
+            sensorContactDetected: sample.sensorContactDetected,
           });
           setWorkoutHrTrend((prev) => {
             if (prev.length > 0 && prev[prev.length - 1].elapsedSecond === wallSec) {
@@ -217,20 +308,34 @@ export function LiveEmomModal({
       : totalRounds;
 
     // Zero out future unreached rounds if ended early
-    setRounds((prev) =>
-      prev.map((r) => {
-        if (partial && r.roundNumber > reachedRounds) {
-          return { ...r, completedReps: 0, tonnageLbs: 0 };
-        }
-        return r;
-      }),
-    );
+    const finalRounds = roundsRef.current.map((r) => {
+      if (partial && r.roundNumber > reachedRounds) {
+        return { ...r, completedReps: 0, tonnageLbs: 0 };
+      }
+      return r;
+    });
+    roundsRef.current = finalRounds;
+    setRounds(finalRounds);
 
     // Ensure at least 1 HR reading exists
     const readings =
       rawReadingsRef.current.length > 0
         ? [...rawReadingsRef.current]
         : [{ elapsedSecond: 0, bpm: liveBpmRef.current ?? 110 }];
+
+    journalWriterRef.current?.record(
+      {
+        type: 'session_finish',
+        ts: nowIso,
+        kind: 'strength',
+        endedAt: nowIso,
+        wallDurationSeconds: wallSec,
+        completedRounds: reachedRounds,
+        isPartial: partial,
+        rounds: finalRounds,
+      },
+      { immediate: true },
+    );
 
     setEndedAtIso(nowIso);
     setFinalWallSeconds(wallSec);
@@ -240,6 +345,7 @@ export function LiveEmomModal({
     setIsPaused(false);
     setConfirmEndEarly(false);
     setPhase('summary');
+    onJournalChanged?.();
   };
 
   // Drift-free 100ms animation/timer loop while active
@@ -276,6 +382,16 @@ export function LiveEmomModal({
           lastAnnouncedRoundRef.current = roundIdx;
           setAdjustingPrevRound(false);
           emomAudio.playRoundTurnover();
+          journalWriterRef.current?.record(
+            {
+              type: 'round_start',
+              ts: new Date().toISOString(),
+              roundNumber: roundIdx + 1,
+              elapsedSecond: wallSec,
+              emomElapsedMs: Math.round(currentEmomMs),
+            },
+            { immediate: true },
+          );
         } else if (secRemaining === 3 || secRemaining === 2 || secRemaining === 1) {
           const cueKey = `${roundIdx}:${secRemaining}`;
           if (lastAudioCueKeyRef.current !== cueKey) {
@@ -298,6 +414,54 @@ export function LiveEmomModal({
     emomAudio.playRoundTurnover();
 
     const nowPerf = performance.now();
+    const startIso = new Date().toISOString();
+    const initialRounds = buildInitialRounds(selectedTemplate);
+    const simulatedNow = hrStatus === 'simulated';
+    const newJournalId = generateJournalId('strength');
+
+    journalWriterRef.current?.stop();
+    const writer = new WorkoutJournalWriter(newJournalId, {
+      onStatusChange: setJournalStatus,
+    });
+    journalWriterRef.current = writer;
+    setActiveJournalId(newJournalId);
+    setJournalStatus('buffering');
+    setIsRecoveredMode(false);
+    setRecoveredWasInterrupted(false);
+
+    writer.record(
+      {
+        type: 'session_start',
+        ts: startIso,
+        journalId: newJournalId,
+        kind: 'strength',
+        startedAt: startIso,
+        isSimulated: simulatedNow,
+        templateId: selectedTemplate.id,
+        templateNameSnapshot: selectedTemplate.name,
+        intervalSeconds: selectedTemplate.intervalSeconds,
+        plannedRounds: selectedTemplate.totalRounds,
+        initialRounds,
+      },
+      { immediate: true },
+    );
+    writer.record({
+      type: 'hr_sample',
+      ts: startIso,
+      elapsedSecond: 0,
+      bpm: liveBpm,
+    });
+    writer.record(
+      {
+        type: 'round_start',
+        ts: startIso,
+        roundNumber: 1,
+        elapsedSecond: 0,
+        emomElapsedMs: 0,
+      },
+      { immediate: true },
+    );
+
     wallStartPerfRef.current = nowPerf;
     emomAccumBeforePauseMsRef.current = 0;
     emomResumePerfRef.current = nowPerf;
@@ -306,8 +470,12 @@ export function LiveEmomModal({
 
     rawReadingsRef.current = [{ elapsedSecond: 0, bpm: liveBpm }];
     setWorkoutHrTrend([{ elapsedSecond: 0, bpm: liveBpm }]);
-    setRounds(buildInitialRounds(selectedTemplate));
-    setStartedAtIso(new Date().toISOString());
+    roundsRef.current = initialRounds;
+    setRounds(initialRounds);
+    setSessionTemplateName(selectedTemplate.name);
+    setSessionPlannedRounds(selectedTemplate.totalRounds);
+    setSessionIsSimulated(simulatedNow);
+    setStartedAtIso(startIso);
     setWallSeconds(0);
     setEmomElapsedMs(0);
     setIsPaused(false);
@@ -317,16 +485,36 @@ export function LiveEmomModal({
     hrControllerRef.current?.setWorkoutActive(true);
     void wakeLockRef.current?.acquire();
     setPhase('active');
+    onJournalChanged?.();
   };
 
   const handleTogglePause = () => {
     const nowPerf = performance.now();
+    const wallSec = Math.max(0, Math.floor((nowPerf - wallStartPerfRef.current) / 1000));
     if (!isPaused) {
       emomAccumBeforePauseMsRef.current += nowPerf - emomResumePerfRef.current;
       setIsPaused(true);
+      journalWriterRef.current?.record(
+        {
+          type: 'pause',
+          ts: new Date().toISOString(),
+          elapsedSecond: wallSec,
+          emomElapsedMs: Math.round(emomAccumBeforePauseMsRef.current),
+        },
+        { immediate: true },
+      );
     } else {
       emomResumePerfRef.current = nowPerf;
       setIsPaused(false);
+      journalWriterRef.current?.record(
+        {
+          type: 'resume',
+          ts: new Date().toISOString(),
+          elapsedSecond: wallSec,
+          emomElapsedMs: Math.round(emomAccumBeforePauseMsRef.current),
+        },
+        { immediate: true },
+      );
     }
   };
 
@@ -374,17 +562,32 @@ export function LiveEmomModal({
   }, [phase, wallSeconds, liveBpm, rounds, currentRoundIndex]);
 
   const adjustRoundReps = (roundIdx: number, delta: number) => {
-    setRounds((prev) =>
-      prev.map((r, idx) => {
-        if (idx !== roundIdx || r.isRest) return r;
-        const completedReps = Math.max(0, r.completedReps + delta);
-        return {
-          ...r,
-          completedReps,
-          tonnageLbs: roundTo(completedReps * r.weightLbs, 2),
-        };
-      }),
-    );
+    const nextRounds = roundsRef.current.map((r, idx) => {
+      if (idx !== roundIdx || r.isRest) return r;
+      const completedReps = Math.max(0, r.completedReps + delta);
+      return {
+        ...r,
+        completedReps,
+        tonnageLbs: roundTo(completedReps * r.weightLbs, 2),
+      };
+    });
+    roundsRef.current = nextRounds;
+    setRounds(nextRounds);
+    const updated = nextRounds[roundIdx];
+    if (updated && !updated.isRest) {
+      const wallSec = Math.max(0, Math.floor((performance.now() - wallStartPerfRef.current) / 1000));
+      journalWriterRef.current?.record(
+        {
+          type: 'round_adjust',
+          ts: new Date().toISOString(),
+          roundNumber: updated.roundNumber,
+          completedReps: updated.completedReps,
+          weightLbs: updated.weightLbs,
+          elapsedSecond: wallSec,
+        },
+        { immediate: true },
+      );
+    }
   };
 
   // Post-session summary live preview
@@ -403,24 +606,27 @@ export function LiveEmomModal({
     };
   }, [phase, rawReadingsSnapshot, finalWallSeconds, rounds]);
 
-  const isSimulated = hrStatus === 'simulated';
+  const isSimulated = phase === 'setup' ? hrStatus === 'simulated' : sessionIsSimulated;
 
   const handleSaveSession = async () => {
-    if (!selectedTemplate || !summaryStats) return;
+    if (!summaryStats) return;
+    const tplName = sessionTemplateName || selectedTemplate?.name || `Workout ${selectedTemplateId}`;
+    const plannedCount = sessionPlannedRounds || selectedTemplate?.totalRounds || rounds.length;
     setSaving(true);
     setSaveError(null);
     try {
       const saved = await api.createStrengthSession({
-        templateId: selectedTemplate.id,
-        templateNameSnapshot: selectedTemplate.name,
+        templateId: selectedTemplateId,
+        templateNameSnapshot: tplName,
         startedAt: startedAtIso,
         endedAt: endedAtIso,
         wallDurationSeconds: finalWallSeconds,
-        plannedRounds: selectedTemplate.totalRounds,
+        plannedRounds: plannedCount,
         completedRounds: completedRoundCount,
         isPartial: isPartialSession,
         isSimulated,
         notes: notes.trim(),
+        ...(activeJournalId ? { journalId: activeJournalId } : {}),
         rounds: rounds.map((r) => ({
           roundNumber: r.roundNumber,
           exerciseName: r.exerciseName,
@@ -431,13 +637,41 @@ export function LiveEmomModal({
         })),
         rawHrReadings: rawReadingsSnapshot,
       });
+      // Only clean up local raw journal AFTER DB persistence succeeded with a confirmed session ID
+      if (saved && saved.id > 0) {
+        journalWriterRef.current?.markSavedAndCleanupLocal();
+        if (activeJournalId) deleteLocalJournal(activeJournalId);
+        journalWriterRef.current = null;
+        onJournalChanged?.();
+      }
       onSessionSaved(saved);
       onClose();
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : 'Failed to save strength session');
+      const errMsg = err instanceof Error ? err.message : 'Failed to save strength session';
+      journalWriterRef.current?.record(
+        {
+          type: 'save_attempt_failed',
+          ts: new Date().toISOString(),
+          error: errMsg,
+        },
+        { immediate: true },
+      );
+      setSaveError(errMsg);
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleDiscardSession = async () => {
+    if (journalWriterRef.current) {
+      await journalWriterRef.current.discardAndCleanupEverywhere();
+      journalWriterRef.current = null;
+    } else if (activeJournalId) {
+      deleteLocalJournal(activeJournalId);
+      await api.deleteJournal(activeJournalId).catch(() => undefined);
+    }
+    onJournalChanged?.();
+    onClose();
   };
 
   const handleDialogCancel = (e: React.SyntheticEvent<HTMLDialogElement, Event>) => {
@@ -475,6 +709,19 @@ export function LiveEmomModal({
           {isSimulated && (
             <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-0.5 text-xs font-medium text-amber-300">
               SIMULATOR MODE
+            </span>
+          )}
+          {phase !== 'setup' && activeJournalId && (
+            <span
+              title={`Raw event log active (${activeJournalId}) — kept on disk until DB save succeeds`}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                journalStatus === 'local_only'
+                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                  : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+              }`}
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              {journalStatus === 'local_only' ? 'Local Backup Active' : 'Raw Log Synced'}
             </span>
           )}
           {phase === 'active' && isPaused && (
@@ -1004,8 +1251,23 @@ export function LiveEmomModal({
         )}
 
         {/* POST-SESSION SUMMARY & SAVE */}
-        {phase === 'summary' && summaryStats && selectedTemplate && (
+        {phase === 'summary' && summaryStats && (
           <div className="space-y-6">
+            {isRecoveredMode && (
+              <div className="flex items-start gap-3 rounded-xl border border-sky-500/45 bg-sky-500/10 p-4 text-sm text-sky-100">
+                <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-sky-400" />
+                <div>
+                  <div className="font-semibold">
+                    Recovered Unsaved Session ({sessionTemplateName || `Workout ${selectedTemplateId}`})
+                  </div>
+                  <div className="mt-0.5 text-xs text-sky-200/80">
+                    {recoveredWasInterrupted
+                      ? 'This workout was interrupted before finishing. All recorded HR telemetry, timestamps, and round progress were restored from the raw event log.'
+                      : 'This completed workout had not been saved to the database yet. Review any edits below and click Save Session.'}
+                  </div>
+                </div>
+              </div>
+            )}
             {summaryStats.exceededDropoutWarning && (
               <div className="flex items-start gap-3 rounded-xl border border-amber-500/50 bg-amber-500/10 p-4 text-sm text-amber-200">
                 <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
@@ -1039,7 +1301,7 @@ export function LiveEmomModal({
                   </span>
                   {isPartialSession && (
                     <span className="rounded bg-amber-500/20 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
-                      PARTIAL ({completedRoundCount}/{selectedTemplate.totalRounds})
+                      PARTIAL ({completedRoundCount}/{sessionPlannedRounds || rounds.length})
                     </span>
                   )}
                 </div>
@@ -1113,17 +1375,22 @@ export function LiveEmomModal({
                                 value={r.completedReps}
                                 onChange={(e) => {
                                   const val = Math.max(0, parseInt(e.target.value || '0', 10));
-                                  setRounds((prev) =>
-                                    prev.map((item, i) =>
-                                      i === idx
-                                        ? {
-                                            ...item,
-                                            completedReps: val,
-                                            tonnageLbs: roundTo(val * item.weightLbs, 2),
-                                          }
-                                        : item,
-                                    ),
+                                  const next = roundsRef.current.map((item, i) =>
+                                    i === idx
+                                      ? {
+                                          ...item,
+                                          completedReps: val,
+                                          tonnageLbs: roundTo(val * item.weightLbs, 2),
+                                        }
+                                      : item,
                                   );
+                                  roundsRef.current = next;
+                                  setRounds(next);
+                                  journalWriterRef.current?.record({
+                                    type: 'summary_edit',
+                                    ts: new Date().toISOString(),
+                                    rounds: next,
+                                  });
                                 }}
                                 className="w-20 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 font-mono text-sm text-zinc-100"
                               />
@@ -1141,17 +1408,22 @@ export function LiveEmomModal({
                                 value={r.weightLbs}
                                 onChange={(e) => {
                                   const val = Math.max(0, parseFloat(e.target.value || '0'));
-                                  setRounds((prev) =>
-                                    prev.map((item, i) =>
-                                      i === idx
-                                        ? {
-                                            ...item,
-                                            weightLbs: val,
-                                            tonnageLbs: roundTo(item.completedReps * val, 2),
-                                          }
-                                        : item,
-                                    ),
+                                  const next = roundsRef.current.map((item, i) =>
+                                    i === idx
+                                      ? {
+                                          ...item,
+                                          weightLbs: val,
+                                          tonnageLbs: roundTo(item.completedReps * val, 2),
+                                        }
+                                      : item,
                                   );
+                                  roundsRef.current = next;
+                                  setRounds(next);
+                                  journalWriterRef.current?.record({
+                                    type: 'summary_edit',
+                                    ts: new Date().toISOString(),
+                                    rounds: next,
+                                  });
                                 }}
                                 className="w-24 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 font-mono text-sm text-zinc-100"
                               />
@@ -1179,7 +1451,15 @@ export function LiveEmomModal({
                     id="session-notes"
                     rows={5}
                     value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
+                    onChange={(e) => {
+                      const nextNotes = e.target.value;
+                      setNotes(nextNotes);
+                      journalWriterRef.current?.record({
+                        type: 'summary_edit',
+                        ts: new Date().toISOString(),
+                        notes: nextNotes,
+                      });
+                    }}
                     placeholder="e.g., Strong snap on swings, nasal breathing held through round 14..."
                     className="mt-2 w-full resize-y rounded-xl border border-zinc-800 bg-zinc-900/70 p-3 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
                   />
@@ -1197,7 +1477,7 @@ export function LiveEmomModal({
                       <button
                         type="button"
                         autoFocus
-                        onClick={onClose}
+                        onClick={() => void handleDiscardSession()}
                         className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-bold text-zinc-950 hover:bg-emerald-400"
                       >
                         Discard Simulated Test (Recommended)
@@ -1226,11 +1506,20 @@ export function LiveEmomModal({
                       </button>
                       <button
                         type="button"
-                        onClick={onClose}
+                        onClick={() => void handleDiscardSession()}
                         className="inline-flex w-full items-center justify-center rounded-xl border border-zinc-800 bg-zinc-900/60 px-4 py-2 text-xs font-medium text-zinc-400 hover:text-zinc-200"
                       >
                         Discard Without Saving
                       </button>
+                      {isRecoveredMode && (
+                        <button
+                          type="button"
+                          onClick={onClose}
+                          className="inline-flex w-full items-center justify-center rounded-xl border border-zinc-800/70 bg-transparent px-4 py-1.5 text-[11px] font-medium text-zinc-500 hover:text-zinc-300"
+                        >
+                          Close (Keep Raw Log for Later)
+                        </button>
+                      )}
                     </>
                   )}
                 </div>

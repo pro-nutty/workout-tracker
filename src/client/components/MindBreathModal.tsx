@@ -10,6 +10,7 @@ import {
   Heart,
   Pause,
   Play,
+  ShieldCheck,
   Sparkles,
   Square,
   Volume2,
@@ -27,6 +28,8 @@ import {
   formatProtocolLabel,
   MIN_COHERENCE_DURATION_SECONDS,
 } from '../../shared/hrv.ts';
+import { generateJournalId } from '../../shared/journal.ts';
+import type { RecoveredMindSession } from '../../shared/journal.ts';
 import { formatDuration } from '../../shared/metrics.ts';
 import type {
   BreathProtocol,
@@ -46,13 +49,17 @@ import {
 import type { HrConnectionStatus } from '../lib/heartRateMonitor.ts';
 import { mindAudio } from '../lib/mindAudio.ts';
 import { ScreenWakeLockManager } from '../lib/wakeLock.ts';
+import { deleteLocalJournal, WorkoutJournalWriter } from '../lib/workoutJournal.ts';
+import type { JournalSyncStatus } from '../lib/workoutJournal.ts';
 
 interface MindBreathModalProps {
   open: boolean;
   initialMode: MindSessionMode;
   settings: SettingsPublic;
+  recoveredSession?: RecoveredMindSession | null;
   onClose: () => void;
   onSessionSaved: (session: MindSessionDetail, updatedSettings?: SettingsPublic) => void;
+  onJournalChanged?: () => void;
 }
 
 type RunnerPhase = 'setup' | 'active' | 'summary';
@@ -124,12 +131,15 @@ export function MindBreathModal({
   open,
   initialMode,
   settings,
+  recoveredSession = null,
   onClose,
   onSessionSaved,
+  onJournalChanged,
 }: MindBreathModalProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const hrControllerRef = useRef<HeartRateController | null>(null);
   const wakeLockRef = useRef<ScreenWakeLockManager | null>(null);
+  const journalWriterRef = useRef<WorkoutJournalWriter | null>(null);
 
   const [phase, setPhase] = useState<RunnerPhase>('setup');
   const [mode, setMode] = useState<MindSessionMode>(initialMode);
@@ -168,12 +178,18 @@ export function MindBreathModal({
   const [liveZoneCounts, setLiveZoneCounts] = useState({ low: 0, medium: 0, high: 0 });
   const [shortSessionWarning, setShortSessionWarning] = useState(false);
 
-  // Summary state
+  // Summary & journal state
   const [startedAtIso, setStartedAtIso] = useState('');
   const [endedAtIso, setEndedAtIso] = useState('');
   const [finalDurationSec, setFinalDurationSec] = useState(0);
+  const [sessionPlannedDurationSec, setSessionPlannedDurationSec] = useState<number | null>(null);
+  const [sessionIsSimulated, setSessionIsSimulated] = useState(false);
   const [isPartial, setIsPartial] = useState(false);
   const [rrSnapshot, setRrSnapshot] = useState<RawRrBeat[]>([]);
+  const [activeJournalId, setActiveJournalId] = useState<string | null>(null);
+  const [journalStatus, setJournalStatus] = useState<JournalSyncStatus>('synced');
+  const [isRecoveredMode, setIsRecoveredMode] = useState(false);
+  const [recoveredWasInterrupted, setRecoveredWasInterrupted] = useState(false);
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -220,28 +236,93 @@ export function MindBreathModal({
     const dialog = dialogRef.current;
     if (!dialog) return;
     if (open && !dialog.open) {
-      setMode(initialMode);
-      setProtocol(
-        settings.defaultBreathProtocol === 'open_meditation'
-          ? 'resonance_equal'
-          : settings.defaultBreathProtocol,
-      );
-      setBreathBpm(settings.defaultBreathBpm || 5.5);
-      setChallengeLevel(settings.defaultChallengeLevel || 'standard');
-      setDurationMin(settings.defaultMindDurationMin || 10);
-      setBreathAudioOn(settings.breathAudioEnabled);
-      setCoherenceChimesOn(settings.coherenceChimesEnabled);
-      setPhase('setup');
+      journalWriterRef.current?.stop();
+      journalWriterRef.current = null;
       setBleError(null);
       setSaveError(null);
-      setNotes('');
       setShowMeditationStats(false);
       setShortSessionWarning(false);
+
+      if (recoveredSession) {
+        setMode(recoveredSession.mode);
+        setProtocol(
+          recoveredSession.protocol === 'open_meditation'
+            ? 'resonance_equal'
+            : recoveredSession.protocol,
+        );
+        if (recoveredSession.targetBreathBpm) {
+          setBreathBpm(recoveredSession.targetBreathBpm);
+        }
+        setChallengeLevel(recoveredSession.challengeLevel);
+        setTimerType(recoveredSession.timerType);
+        setSessionPlannedDurationSec(recoveredSession.plannedDurationSeconds);
+        setSessionIsSimulated(recoveredSession.isSimulated);
+        setStartedAtIso(recoveredSession.startedAt);
+        setEndedAtIso(recoveredSession.endedAt);
+        setFinalDurationSec(recoveredSession.actualDurationSeconds);
+        setIsPartial(recoveredSession.isPartial);
+        setRrSnapshot(recoveredSession.rawRrBeats);
+        setNotes(recoveredSession.notes);
+        setActiveJournalId(recoveredSession.journalId);
+        setJournalStatus('synced');
+        setIsRecoveredMode(true);
+        setRecoveredWasInterrupted(recoveredSession.wasInterrupted);
+        setSaveError(
+          recoveredSession.lastSaveError
+            ? `Previous save failed: ${recoveredSession.lastSaveError}`
+            : null,
+        );
+        journalWriterRef.current = new WorkoutJournalWriter(recoveredSession.journalId, {
+          onStatusChange: setJournalStatus,
+        });
+        setPhase('summary');
+      } else {
+        setMode(initialMode);
+        setProtocol(
+          settings.defaultBreathProtocol === 'open_meditation'
+            ? 'resonance_equal'
+            : settings.defaultBreathProtocol,
+        );
+        setBreathBpm(settings.defaultBreathBpm || 5.5);
+        setChallengeLevel(settings.defaultChallengeLevel || 'standard');
+        setDurationMin(settings.defaultMindDurationMin || 10);
+        setBreathAudioOn(settings.breathAudioEnabled);
+        setCoherenceChimesOn(settings.coherenceChimesEnabled);
+        setSessionPlannedDurationSec(null);
+        setSessionIsSimulated(false);
+        setActiveJournalId(null);
+        setJournalStatus('synced');
+        setIsRecoveredMode(false);
+        setRecoveredWasInterrupted(false);
+        setNotes('');
+        setPhase('setup');
+      }
       dialog.showModal();
     } else if (!open && dialog.open) {
+      journalWriterRef.current?.stop();
+      journalWriterRef.current = null;
       dialog.close();
     }
-  }, [open, initialMode, settings]);
+  }, [open, initialMode, settings, recoveredSession]);
+
+  // Guard against accidental tab close/reload and flush buffered journal events via sendBeacon
+  useEffect(() => {
+    if (!open || phase === 'setup') return;
+    const handlePageHide = () => {
+      journalWriterRef.current?.flushOnPageHide();
+    };
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      journalWriterRef.current?.flushOnPageHide();
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [open, phase]);
 
   // Keep HRV simulator synced with chosen mode/pace
   useEffect(() => {
@@ -284,14 +365,24 @@ export function MindBreathModal({
             activeAccumMsRef.current + (performance.now() - resumePerfRef.current);
           const totalPacketRr = rrList.reduce((acc, v) => acc + v, 0);
           let beatStartMs = Math.max(lastBeatElapsedMsRef.current + 20, nowActiveMs - totalPacketRr);
+          const batch: RawRrBeat[] = [];
           for (const rr of rrList) {
             beatStartMs += rr;
-            rrBeatsRef.current.push({
+            const beat = {
               elapsedMs: Math.round(beatStartMs),
               rrMs: rr,
-            });
+            };
+            rrBeatsRef.current.push(beat);
+            batch.push(beat);
           }
           lastBeatElapsedMsRef.current = beatStartMs;
+          if (batch.length > 0) {
+            journalWriterRef.current?.record({
+              type: 'rr_batch',
+              ts: new Date().toISOString(),
+              beats: batch,
+            });
+          }
         }
       },
     });
@@ -322,13 +413,27 @@ export function MindBreathModal({
       mindAudio.playSingingBowl();
     }
 
-    setEndedAtIso(new Date().toISOString());
+    const nowIso = new Date().toISOString();
+    journalWriterRef.current?.record(
+      {
+        type: 'session_finish',
+        ts: nowIso,
+        kind: 'mind',
+        endedAt: nowIso,
+        actualDurationSeconds: durationSec,
+        isPartial: endedEarly,
+      },
+      { immediate: true },
+    );
+
+    setEndedAtIso(nowIso);
     setFinalDurationSec(durationSec);
     setIsPartial(endedEarly);
     setRrSnapshot([...rrBeatsRef.current]);
     setIsPaused(false);
     setShortSessionWarning(false);
     setPhase('summary');
+    onJournalChanged?.();
   };
 
   // High-frequency smooth 60ms timer loop for orb animation, breath cues, and 5s coherence scoring
@@ -427,6 +532,39 @@ export function MindBreathModal({
       .catch(() => undefined);
 
     const nowPerf = performance.now();
+    const startIso = new Date().toISOString();
+    const simulatedNow = hrStatus === 'simulated';
+    const plannedDurSec = timerType === 'countdown' ? durationMin * 60 : null;
+    const newJournalId = generateJournalId('mind');
+
+    journalWriterRef.current?.stop();
+    const writer = new WorkoutJournalWriter(newJournalId, {
+      onStatusChange: setJournalStatus,
+    });
+    journalWriterRef.current = writer;
+    setActiveJournalId(newJournalId);
+    setJournalStatus('buffering');
+    setIsRecoveredMode(false);
+    setRecoveredWasInterrupted(false);
+
+    writer.record(
+      {
+        type: 'session_start',
+        ts: startIso,
+        journalId: newJournalId,
+        kind: 'mind',
+        startedAt: startIso,
+        isSimulated: simulatedNow,
+        mode,
+        protocol: effectiveProtocol,
+        targetBreathBpm: effectiveBreathBpm,
+        challengeLevel,
+        timerType,
+        plannedDurationSeconds: plannedDurSec,
+      },
+      { immediate: true },
+    );
+
     activeAccumMsRef.current = 0;
     resumePerfRef.current = nowPerf;
     rrBeatsRef.current = [];
@@ -436,7 +574,9 @@ export function MindBreathModal({
     lastCoherenceZoneRef.current = 'warmup';
     lastGreenSustainSecRef.current = -999;
 
-    setStartedAtIso(new Date().toISOString());
+    setSessionPlannedDurationSec(plannedDurSec);
+    setSessionIsSimulated(simulatedNow);
+    setStartedAtIso(startIso);
     setActiveElapsedMs(0);
     setLiveCoherenceScore(0);
     setLiveCoherenceZone('warmup');
@@ -447,6 +587,7 @@ export function MindBreathModal({
 
     void wakeLockRef.current?.acquire();
     setPhase('active');
+    onJournalChanged?.();
   };
 
   const handleTogglePause = () => {
@@ -454,13 +595,29 @@ export function MindBreathModal({
     if (!isPaused) {
       activeAccumMsRef.current += nowPerf - resumePerfRef.current;
       setIsPaused(true);
+      journalWriterRef.current?.record(
+        {
+          type: 'pause',
+          ts: new Date().toISOString(),
+          elapsedSecond: Math.floor(activeAccumMsRef.current / 1000),
+        },
+        { immediate: true },
+      );
     } else {
       resumePerfRef.current = nowPerf;
       setIsPaused(false);
+      journalWriterRef.current?.record(
+        {
+          type: 'resume',
+          ts: new Date().toISOString(),
+          elapsedSecond: Math.floor(activeAccumMsRef.current / 1000),
+        },
+        { immediate: true },
+      );
     }
   };
 
-  const isSimulated = hrStatus === 'simulated';
+  const isSimulated = phase === 'setup' ? hrStatus === 'simulated' : sessionIsSimulated;
 
   const summaryAnalysis = useMemo(() => {
     if (phase !== 'summary' || rrSnapshot.length === 0) return null;
@@ -478,23 +635,52 @@ export function MindBreathModal({
         targetBreathBpm: effectiveBreathBpm,
         challengeLevel,
         timerType,
-        plannedDurationSeconds: timerType === 'countdown' ? durationMin * 60 : null,
+        plannedDurationSeconds:
+          sessionPlannedDurationSec ?? (timerType === 'countdown' ? durationMin * 60 : null),
         actualDurationSeconds: finalDurationSec,
         startedAt: startedAtIso,
         endedAt: endedAtIso,
         isPartial,
         isSimulated,
         notes: notes.trim(),
+        ...(activeJournalId ? { journalId: activeJournalId } : {}),
         rawRrBeats: rrSnapshot,
       });
+      if (saved && saved.id > 0) {
+        journalWriterRef.current?.markSavedAndCleanupLocal();
+        if (activeJournalId) deleteLocalJournal(activeJournalId);
+        journalWriterRef.current = null;
+        onJournalChanged?.();
+      }
       const updatedSettings = await api.bootstrap().then((b) => b.settings).catch(() => undefined);
       onSessionSaved(saved, updatedSettings);
       onClose();
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : 'Failed to save Mind & Breath session');
+      const errMsg = err instanceof Error ? err.message : 'Failed to save Mind & Breath session';
+      journalWriterRef.current?.record(
+        {
+          type: 'save_attempt_failed',
+          ts: new Date().toISOString(),
+          error: errMsg,
+        },
+        { immediate: true },
+      );
+      setSaveError(errMsg);
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleDiscardSession = async () => {
+    if (journalWriterRef.current) {
+      await journalWriterRef.current.discardAndCleanupEverywhere();
+      journalWriterRef.current = null;
+    } else if (activeJournalId) {
+      deleteLocalJournal(activeJournalId);
+      await api.deleteJournal(activeJournalId).catch(() => undefined);
+    }
+    onJournalChanged?.();
+    onClose();
   };
 
   const handleDialogCancel = (e: React.SyntheticEvent<HTMLDialogElement, Event>) => {
@@ -578,6 +764,19 @@ export function MindBreathModal({
           {isSimulated && (
             <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-0.5 text-xs font-medium text-amber-300">
               HRV SIMULATOR
+            </span>
+          )}
+          {phase !== 'setup' && activeJournalId && (
+            <span
+              title={`Raw event log active (${activeJournalId}) — kept on disk until DB save succeeds`}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                journalStatus === 'local_only'
+                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                  : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+              }`}
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              {journalStatus === 'local_only' ? 'Local Backup Active' : 'Raw Log Synced'}
             </span>
           )}
         </div>
@@ -1195,6 +1394,19 @@ export function MindBreathModal({
         {/* POST-SESSION SUMMARY & SAVE */}
         {phase === 'summary' && summaryAnalysis && (
           <div className="space-y-6">
+            {isRecoveredMode && (
+              <div className="flex items-start gap-3 rounded-xl border border-sky-500/45 bg-sky-500/10 p-4 text-sm text-sky-100">
+                <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-sky-400" />
+                <div>
+                  <div className="font-semibold">Recovered Unsaved Mind &amp; Breath Session</div>
+                  <div className="mt-0.5 text-xs text-sky-200/80">
+                    {recoveredWasInterrupted
+                      ? 'This session was interrupted before completion. All recorded RR-interval telemetry was restored from the raw event log.'
+                      : 'This completed session had not been saved to the database yet. Review and click Save Session.'}
+                  </div>
+                </div>
+              </div>
+            )}
             {isSimulated && (
               <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
                 <strong>HRV Simulator Session:</strong> Recommended action is to discard test runs.
@@ -1278,7 +1490,15 @@ export function MindBreathModal({
                   id="mind-session-notes"
                   rows={4}
                   value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
+                  onChange={(e) => {
+                    const nextNotes = e.target.value;
+                    setNotes(nextNotes);
+                    journalWriterRef.current?.record({
+                      type: 'summary_edit',
+                      ts: new Date().toISOString(),
+                      notes: nextNotes,
+                    });
+                  }}
                   placeholder="e.g., Settled smoothly after minute 3, deep nasal exhales..."
                   className="mt-2 w-full resize-y rounded-xl border border-zinc-800 bg-zinc-900/70 p-3 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-teal-500 focus:outline-none"
                 />
@@ -1296,7 +1516,7 @@ export function MindBreathModal({
                     <button
                       type="button"
                       autoFocus
-                      onClick={onClose}
+                      onClick={() => void handleDiscardSession()}
                       className="w-full rounded-xl bg-white px-5 py-3 text-sm font-bold text-zinc-950 hover:bg-emerald-300"
                     >
                       Discard Simulated Test (Recommended)
@@ -1325,11 +1545,20 @@ export function MindBreathModal({
                     </button>
                     <button
                       type="button"
-                      onClick={onClose}
+                      onClick={() => void handleDiscardSession()}
                       className="w-full rounded-xl border border-zinc-800 bg-zinc-900/60 px-4 py-2 text-xs font-medium text-zinc-400 hover:text-zinc-200"
                     >
                       Discard Without Saving
                     </button>
+                    {isRecoveredMode && (
+                      <button
+                        type="button"
+                        onClick={onClose}
+                        className="w-full rounded-xl border border-zinc-800/70 bg-transparent px-4 py-1.5 text-[11px] font-medium text-zinc-500 hover:text-zinc-300"
+                      >
+                        Close (Keep Raw Log for Later)
+                      </button>
+                    )}
                   </>
                 )}
               </div>

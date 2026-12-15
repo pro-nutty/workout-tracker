@@ -1,3 +1,4 @@
+import type { RecoveredJournalSession } from '../../shared/journal.ts';
 import type {
   BreathProtocol,
   CardioSessionSummary,
@@ -20,6 +21,7 @@ export interface BootstrapPayload {
   strengthSessions: StrengthSessionSummary[];
   cardioSessions: CardioSessionSummary[];
   mindSessions: MindSessionSummary[];
+  pendingJournals: RecoveredJournalSession[];
 }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -91,6 +93,7 @@ export const api = {
     isPartial: boolean;
     isSimulated: boolean;
     notes: string;
+    journalId?: string;
     rounds: Array<{
       roundNumber: number;
       exerciseName: string;
@@ -148,6 +151,7 @@ export const api = {
     isPartial: boolean;
     isSimulated: boolean;
     notes: string;
+    journalId?: string;
     rawRrBeats: RawRrBeat[];
   }) =>
     requestJson<MindSessionDetail>('/api/mind/sessions', {
@@ -166,6 +170,13 @@ export const api = {
 
   deleteMindSession: (id: number) =>
     requestJson<{ deleted: boolean }>(`/api/mind/sessions/${id}`, {
+      method: 'DELETE',
+    }),
+
+  listPendingJournals: () => requestJson<RecoveredJournalSession[]>('/api/journals'),
+
+  deleteJournal: (journalId: string) =>
+    requestJson<{ deleted: boolean }>(`/api/journals/${encodeURIComponent(journalId)}`, {
       method: 'DELETE',
     }),
 

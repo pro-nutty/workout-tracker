@@ -209,6 +209,7 @@ export const CreateStrengthSessionSchema = z.object({
   isPartial: z.boolean(),
   isSimulated: z.boolean(),
   notes: z.string().max(2000).default(''),
+  journalId: z.string().regex(/^[a-zA-Z0-9_-]{8,80}$/).optional(),
   rounds: z
     .array(
       z.object({
@@ -258,6 +259,7 @@ export const CreateMindSessionSchema = z.object({
   isPartial: z.boolean().default(false),
   isSimulated: z.boolean().default(false),
   notes: z.string().max(2000).default(''),
+  journalId: z.string().regex(/^[a-zA-Z0-9_-]{8,80}$/).optional(),
   rawRrBeats: z
     .array(
       z.object({

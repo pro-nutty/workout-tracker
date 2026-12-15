@@ -1,10 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  Download,
   Dumbbell,
   Play,
   RefreshCw,
   Settings,
+  ShieldAlert,
+  Trash2,
   Upload,
   Waves,
 } from 'lucide-react';
@@ -17,6 +20,11 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import type {
+  RecoveredJournalSession,
+  RecoveredMindSession,
+  RecoveredStrengthSession,
+} from '../shared/journal.ts';
 import {
   computeCardioKpi,
   computeStrengthKpi,
@@ -55,6 +63,12 @@ import {
 } from './components/SessionDetailDrawer.tsx';
 import type { SelectedSessionTarget } from './components/SessionDetailDrawer.tsx';
 import { api } from './lib/api.ts';
+import {
+  deleteLocalJournal,
+  listLocalRecoveredJournals,
+  mergePendingJournals,
+  readLocalRawNdjson,
+} from './lib/workoutJournal.ts';
 
 const DATE_RANGES: DateRangeFilter[] = ['30D', '90D', '6M', 'ALL'];
 
@@ -83,11 +97,17 @@ export function App() {
   // Modal & Drawer states
   const [emomOpen, setEmomOpen] = useState(false);
   const [emomDefaultTpl, setEmomDefaultTpl] = useState<TemplateId>('A');
+  const [recoveredStrength, setRecoveredStrength] = useState<RecoveredStrengthSession | null>(null);
   const [mindModalOpen, setMindModalOpen] = useState(false);
   const [mindModalMode, setMindModalMode] = useState<MindSessionMode>('breath');
+  const [recoveredMind, setRecoveredMind] = useState<RecoveredMindSession | null>(null);
   const [configureOpen, setConfigureOpen] = useState(false);
   const [concept2ModalOpen, setConcept2ModalOpen] = useState(false);
   const [selectedSession, setSelectedSession] = useState<SelectedSessionTarget>(null);
+
+  // Unsaved workout raw-journal recovery state
+  const [pendingJournals, setPendingJournals] = useState<RecoveredJournalSession[]>([]);
+  const [confirmDiscardJournalId, setConfirmDiscardJournalId] = useState<string | null>(null);
 
   // Concept2 sync status banner
   const [syncingC2, setSyncingC2] = useState(false);
@@ -104,6 +124,9 @@ export function App() {
         setStrengthSessions(data.strengthSessions);
         setCardioSessions(data.cardioSessions);
         setMindSessions(data.mindSessions);
+        setPendingJournals(
+          mergePendingJournals(data.pendingJournals ?? [], listLocalRecoveredJournals()),
+        );
 
         // Check URL query flags from Concept2 OAuth callback
         const params = new URLSearchParams(window.location.search);
@@ -133,6 +156,35 @@ export function App() {
       cancelled = true;
     };
   }, []);
+
+  const refreshPendingJournals = async () => {
+    const serverJournals = await api.listPendingJournals().catch(() => []);
+    setPendingJournals(mergePendingJournals(serverJournals, listLocalRecoveredJournals()));
+  };
+
+  const handleDownloadJournalRaw = (journalId: string) => {
+    const localRaw = readLocalRawNdjson(journalId);
+    if (localRaw) {
+      const blob = new Blob([localRaw], { type: 'application/x-ndjson;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${journalId}.ndjson`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      return;
+    }
+    window.open(`/api/journals/${encodeURIComponent(journalId)}/raw`, '_blank', 'noopener');
+  };
+
+  const handleDiscardPendingJournal = async (journalId: string) => {
+    deleteLocalJournal(journalId);
+    await api.deleteJournal(journalId).catch(() => undefined);
+    setConfirmDiscardJournalId(null);
+    await refreshPendingJournals();
+  };
 
   const triggerConcept2Sync = async (full = false) => {
     setSyncingC2(true);
@@ -404,6 +456,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => {
+                  setRecoveredStrength(null);
                   setEmomDefaultTpl(strengthTemplateFilter === 'B' ? 'B' : 'A');
                   setEmomOpen(true);
                 }}
@@ -416,6 +469,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => {
+                  setRecoveredMind(null);
                   setMindModalMode('breath');
                   setMindModalOpen(true);
                 }}
@@ -448,6 +502,126 @@ export function App() {
         )}
       </header>
 
+      {/* Unsaved Workout Telemetry Recovery Banner */}
+      {pendingJournals.length > 0 && (
+        <div className="mx-auto w-full max-w-[1680px] px-6 pt-4">
+          <div className="rounded-2xl border border-amber-500/45 bg-amber-500/[0.08] p-4 shadow-lg">
+            <div className="flex items-center gap-2.5 text-sm font-semibold text-amber-200">
+              <ShieldAlert className="h-4 w-4 shrink-0 text-amber-400" />
+              <span>
+                {pendingJournals.length === 1
+                  ? '1 Unsaved Session Preserved in Raw Event Log'
+                  : `${pendingJournals.length} Unsaved Sessions Preserved in Raw Event Log`}
+              </span>
+            </div>
+            <div className="mt-3 space-y-2.5">
+              {pendingJournals.map((j) => {
+                const title =
+                  j.kind === 'strength'
+                    ? j.templateNameSnapshot
+                    : j.mode === 'meditation'
+                      ? 'Open Meditation'
+                      : 'Breath Biofeedback';
+                const details =
+                  j.kind === 'strength'
+                    ? `${formatDuration(j.wallDurationSeconds)} · ${j.completedRounds}/${j.plannedRounds} rounds · ${j.sampleCount.toLocaleString()} HR samples${
+                        j.previewAvgHr ? ` · Avg ${j.previewAvgHr.toFixed(0)} bpm` : ''
+                      }`
+                    : `${formatDuration(j.actualDurationSeconds)} · ${j.sampleCount.toLocaleString()} RR beats`;
+                const isConfirming = confirmDiscardJournalId === j.journalId;
+                return (
+                  <div
+                    key={j.journalId}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/25 bg-zinc-950/75 px-4 py-3"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-zinc-100">{title}</span>
+                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[11px] font-semibold text-amber-300">
+                          {j.wasInterrupted ? 'Interrupted' : 'Unsaved'}
+                        </span>
+                        {j.isSimulated && (
+                          <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[11px] font-medium text-zinc-400">
+                            Simulated
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs text-zinc-400">
+                        Started{' '}
+                        {new Date(j.startedAt).toLocaleString(undefined, {
+                          dateStyle: 'medium',
+                          timeStyle: 'short',
+                        })}{' '}
+                        · <span className="font-mono text-zinc-300">{details}</span>
+                      </div>
+                      {j.lastSaveError && (
+                        <div className="text-xs text-rose-300">
+                          Last save error: {j.lastSaveError}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (j.kind === 'strength') {
+                            setRecoveredStrength(j);
+                            setEmomOpen(true);
+                          } else {
+                            setRecoveredMind(j);
+                            setMindModalOpen(true);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-bold text-zinc-950 transition hover:bg-emerald-400"
+                      >
+                        Review &amp; Save
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadJournalRaw(j.journalId)}
+                        title="Download raw NDJSON event log"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-600 hover:text-white"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Raw Log
+                      </button>
+                      {!isConfirming ? (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDiscardJournalId(j.journalId)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900/60 px-2.5 py-1.5 text-xs font-medium text-zinc-400 transition hover:border-rose-500/40 hover:text-rose-300"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Discard
+                        </button>
+                      ) : (
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleDiscardPendingJournal(j.journalId)}
+                            className="rounded-lg bg-rose-500 px-2.5 py-1.5 text-xs font-bold text-zinc-950 hover:bg-rose-400"
+                          >
+                            Confirm Discard
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDiscardJournalId(null)}
+                            className="rounded-lg border border-zinc-700 px-2 py-1.5 text-xs text-zinc-300 hover:text-white"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Shared 4-Week Activity Overview (3 × 28 Telemetry Ribbon) */}
       <div className="mx-auto w-full max-w-[1680px] px-6 pt-5">
         <ActivityRibbon
@@ -465,6 +639,7 @@ export function App() {
           mindSessions={mindSessions}
           showSimulated={showSim}
           onStartMode={(m) => {
+            setRecoveredMind(null);
             setMindModalMode(m);
             setMindModalOpen(true);
           }}
@@ -893,9 +1068,19 @@ export function App() {
         open={emomOpen}
         templates={templates}
         initialTemplateId={emomDefaultTpl}
-        onClose={() => setEmomOpen(false)}
+        recoveredSession={recoveredStrength}
+        onClose={() => {
+          setEmomOpen(false);
+          setRecoveredStrength(null);
+          void refreshPendingJournals();
+        }}
         onSessionSaved={(saved: StrengthSessionDetail) => {
           setStrengthSessions((prev) => [...prev, saved]);
+          setRecoveredStrength(null);
+          void refreshPendingJournals();
+        }}
+        onJournalChanged={() => {
+          void refreshPendingJournals();
         }}
       />
 
@@ -903,10 +1088,20 @@ export function App() {
         open={mindModalOpen}
         initialMode={mindModalMode}
         settings={settings}
-        onClose={() => setMindModalOpen(false)}
+        recoveredSession={recoveredMind}
+        onClose={() => {
+          setMindModalOpen(false);
+          setRecoveredMind(null);
+          void refreshPendingJournals();
+        }}
         onSessionSaved={(saved: MindSessionDetail, updatedSettings?: SettingsPublic) => {
           setMindSessions((prev) => [...prev, saved]);
           if (updatedSettings) setSettings(updatedSettings);
+          setRecoveredMind(null);
+          void refreshPendingJournals();
+        }}
+        onJournalChanged={() => {
+          void refreshPendingJournals();
         }}
       />
 
