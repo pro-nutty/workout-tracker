@@ -481,6 +481,89 @@ describe('SQLite Repository & Hono API end-to-end integration', () => {
 
     repo.close();
   });
+
+  it('accepts Polar BLE contact-loss artifact RR intervals (>3000ms and <150ms) when saving sessions', async () => {
+    const repo = new ErgonRepository(':memory:');
+    const app = createApiApp(repo);
+
+    // 1. Strength session containing contact-loss RR spike (>3000ms) and noise (<150ms)
+    const strengthResp = await app.request('http://localhost:5173/api/strength/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        templateId: 'B',
+        templateNameSnapshot: 'Workout B — Split Squat & 1-Arm Row',
+        startedAt: '2026-12-14T18:00:00.000Z',
+        endedAt: '2026-12-14T18:02:00.000Z',
+        wallDurationSeconds: 120,
+        plannedRounds: 2,
+        completedRounds: 2,
+        isPartial: false,
+        isSimulated: false,
+        notes: 'Brief strap glitch during split squats',
+        rounds: [
+          {
+            roundNumber: 1,
+            exerciseName: 'RFE Split Squat (5L + 5R)',
+            plannedReps: 10,
+            completedReps: 10,
+            weightLbs: 35,
+            isRest: false,
+          },
+          {
+            roundNumber: 2,
+            exerciseName: '1-Arm Row (5L + 5R)',
+            plannedReps: 10,
+            completedReps: 10,
+            weightLbs: 44,
+            isRest: false,
+          },
+        ],
+        rawHrReadings: [
+          { elapsedSecond: 0, bpm: 128, rrIntervalsMs: [468.75, 95.7] },
+          { elapsedSecond: 30, bpm: 136, rrIntervalsMs: [4850.59, 12400.39] },
+          { elapsedSecond: 119, bpm: 142, rrIntervalsMs: [422.85] },
+        ],
+      }),
+    });
+    expect(strengthResp.status).toBe(201);
+    const createdStrength = await strengthResp.json();
+    expect(createdStrength.templateId).toBe('B');
+    expect(createdStrength.totalTonnageLbs).toBe(790);
+
+    // 2. Mind session containing a >3000ms RR dropout artifact (filtered downstream by filterRrArtifacts)
+    const rawRrBeats: Array<{ elapsedMs: number; rrMs: number }> = [];
+    let tMs = 0;
+    while (tMs < 90_000) {
+      const rrMs = tMs > 40_000 && tMs < 42_000 ? 4500 : 900;
+      tMs += rrMs;
+      rawRrBeats.push({ elapsedMs: Math.round(tMs), rrMs });
+    }
+    const mindResp = await app.request('http://localhost:5173/api/mind/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'meditation',
+        protocol: 'open_meditation',
+        targetBreathBpm: null,
+        challengeLevel: 'standard',
+        timerType: 'countdown',
+        plannedDurationSeconds: 90,
+        actualDurationSeconds: 90,
+        startedAt: '2026-12-14T19:00:00.000Z',
+        endedAt: '2026-12-14T19:01:30.000Z',
+        isPartial: false,
+        isSimulated: false,
+        notes: '',
+        rawRrBeats,
+      }),
+    });
+    expect(mindResp.status).toBe(201);
+    const createdMind = await mindResp.json();
+    expect(createdMind.artifactCount).toBeGreaterThanOrEqual(1);
+
+    repo.close();
+  });
 });
 
 describe('Mind & Breath HRV DSP engine (artifact filter, FFT coherence, RMSSD, KPIs)', () => {

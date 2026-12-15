@@ -83,10 +83,13 @@ export function createApiApp(
     const body = await c.req.json();
     const parsed = CreateStrengthSessionSchema.safeParse(body);
     if (!parsed.success) {
-      return c.json(
-        { error: parsed.error.issues[0]?.message ?? 'Invalid strength session payload' },
-        400,
-      );
+      const issue = parsed.error.issues[0];
+      const msg = issue
+        ? issue.path.length > 0
+          ? `${issue.path.join('.')}: ${issue.message}`
+          : issue.message
+        : 'Invalid strength session payload';
+      return c.json({ error: msg }, 400);
     }
     const created = repo.createStrengthSession(parsed.data);
     return c.json(created, 201);
@@ -151,10 +154,13 @@ export function createApiApp(
     const body = await c.req.json();
     const parsed = CreateMindSessionSchema.safeParse(body);
     if (!parsed.success) {
-      return c.json(
-        { error: parsed.error.issues[0]?.message ?? 'Invalid mind session payload' },
-        400,
-      );
+      const issue = parsed.error.issues[0];
+      const msg = issue
+        ? issue.path.length > 0
+          ? `${issue.path.join('.')}: ${issue.message}`
+          : issue.message
+        : 'Invalid mind session payload';
+      return c.json({ error: msg }, 400);
     }
     const created = repo.createMindSession(parsed.data);
     return c.json(created, 201);

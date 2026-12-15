@@ -191,8 +191,11 @@ export const UpdateWorkoutTemplateSchema = z.object({
 
 export const RawHrReadingInputSchema = z.object({
   elapsedSecond: z.number().int().min(0),
-  bpm: z.number().min(20).max(260),
-  rrIntervalsMs: z.array(z.number().min(150).max(3000)).optional(),
+  bpm: z.number().min(1).max(300),
+  // Polar BLE 0x2A37 transmits uint16 RR intervals in 1/1024s units (~0.98ms..63999ms).
+  // Brief sensor contact loss can legitimately emit >3000ms artifact intervals; accept the full
+  // uint16 BLE range here so downstream artifact handling works without blocking session saves.
+  rrIntervalsMs: z.array(z.number().positive().max(65000)).optional(),
 });
 
 export const CreateStrengthSessionSchema = z.object({
@@ -259,7 +262,7 @@ export const CreateMindSessionSchema = z.object({
     .array(
       z.object({
         elapsedMs: z.number().min(0),
-        rrMs: z.number().min(150).max(3000),
+        rrMs: z.number().positive().max(65000),
       }),
     )
     .min(20, 'At least 60 seconds of RR intervals are required to score HRV coherence.'),
