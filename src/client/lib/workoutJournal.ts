@@ -1,13 +1,26 @@
+import { deleteDoc, doc, setDoc } from 'firebase/firestore';
 import {
   JOURNAL_ID_REGEX,
   parseNdjsonEvents,
   reconstructJournalSession,
 } from '../../shared/journal.ts';
 import type { RecoveredJournalSession, WorkoutJournalEvent } from '../../shared/journal.ts';
+import { firestoreDb } from './firebase.ts';
 
-const LOCAL_STORAGE_PREFIX = 'ergon:journal:';
+const LOCAL_STORAGE_ROOT = 'ergon:journal:';
 const LOCAL_THROTTLE_MS = 1500;
-const REMOTE_FLUSH_INTERVAL_MS = 3000;
+const REMOTE_FLUSH_INTERVAL_MS = 5000;
+const MAX_CLOUD_NDJSON_BYTES = 490_000;
+
+let activeJournalUid = 'anonymous';
+
+export function setJournalUser(uid: string | null): void {
+  activeJournalUid = uid || 'anonymous';
+}
+
+function getUserStoragePrefix(): string {
+  return `${LOCAL_STORAGE_ROOT}${activeJournalUid}:`;
+}
 
 export type JournalSyncStatus = 'synced' | 'buffering' | 'local_only';
 
@@ -23,7 +36,7 @@ function safeLocalStorageSet(key: string, value: string): void {
   try {
     window.localStorage.setItem(key, value);
   } catch {
-    // Ignore quota/private-mode errors; server NDJSON journal remains active
+    // Ignore quota/private-mode errors; Firestore journal remains active
   }
 }
 
@@ -36,20 +49,21 @@ function safeLocalStorageRemove(key: string): void {
 }
 
 export function deleteLocalJournal(journalId: string): void {
-  safeLocalStorageRemove(`${LOCAL_STORAGE_PREFIX}${journalId}`);
+  safeLocalStorageRemove(`${getUserStoragePrefix()}${journalId}`);
 }
 
 export function readLocalRawNdjson(journalId: string): string | null {
-  return safeLocalStorageGet(`${LOCAL_STORAGE_PREFIX}${journalId}`);
+  return safeLocalStorageGet(`${getUserStoragePrefix()}${journalId}`);
 }
 
 export function listLocalRecoveredJournals(): RecoveredJournalSession[] {
   const recovered: RecoveredJournalSession[] = [];
+  const prefix = getUserStoragePrefix();
   try {
     for (let i = 0; i < window.localStorage.length; i++) {
       const key = window.localStorage.key(i);
-      if (!key || !key.startsWith(LOCAL_STORAGE_PREFIX)) continue;
-      const journalId = key.slice(LOCAL_STORAGE_PREFIX.length);
+      if (!key || !key.startsWith(prefix)) continue;
+      const journalId = key.slice(prefix.length);
       if (!JOURNAL_ID_REGEX.test(journalId)) continue;
       const raw = window.localStorage.getItem(key);
       if (!raw) continue;
@@ -68,8 +82,8 @@ export function listLocalRecoveredJournals(): RecoveredJournalSession[] {
 }
 
 /**
- * Merges server NDJSON journals and browser localStorage journals by journalId,
- * keeping whichever copy captured more raw events (e.g., if the server restarted mid-workout).
+ * Merges cloud Firestore journals and browser localStorage journals by journalId,
+ * keeping whichever copy captured more raw events (e.g., if offline mid-workout).
  */
 export function mergePendingJournals(
   serverJournals: RecoveredJournalSession[],
@@ -92,16 +106,14 @@ export function mergePendingJournals(
 
 /**
  * Dual-layer durable workout event journal writer:
- *  1. Writes raw NDJSON to browser localStorage (immediate on lifecycle events, <=1.5s on 1Hz HR ticks)
- *  2. Appends raw events to server NDJSON file (`POST /api/journals/:id/events`) every 3s & immediately
- *     on lifecycle events, retrying automatically if the local server temporarily restarts.
- *  3. Flushes buffered events synchronously + via `navigator.sendBeacon` on `pagehide`/`beforeunload`.
- *  4. NEVER deletes either copy until explicitly confirmed saved in SQLite (or explicitly discarded).
+ *  1. Writes raw NDJSON to user-scoped browser localStorage (immediate on lifecycle events, <=1.5s on 1Hz ticks)
+ *  2. Periodically syncs snapshot to Firestore (`users/{uid}/pendingJournals/{journalId}`, backed by IndexedDB cache)
+ *  3. NEVER deletes either copy until explicitly confirmed saved in Firestore (or explicitly discarded).
  */
 export class WorkoutJournalWriter {
   readonly journalId: string;
   private allEvents: WorkoutJournalEvent[] = [];
-  private pendingRemote: WorkoutJournalEvent[] = [];
+  private dirtyRemote = false;
   private flushing = false;
   private flushTimer: number | null = null;
   private lastLocalSaveMs = 0;
@@ -112,14 +124,13 @@ export class WorkoutJournalWriter {
     this.journalId = journalId;
     this.onStatusChange = opts?.onStatusChange;
 
-    // Seed from existing localStorage if resuming/editing a recovered journal
     const existingRaw = readLocalRawNdjson(journalId);
     if (existingRaw) {
       this.allEvents = parseNdjsonEvents(existingRaw);
     }
 
     this.flushTimer = window.setInterval(() => {
-      if (!this.closed && this.pendingRemote.length > 0) {
+      if (!this.closed && this.dirtyRemote) {
         void this.flushRemote();
       }
     }, REMOTE_FLUSH_INTERVAL_MS);
@@ -128,7 +139,7 @@ export class WorkoutJournalWriter {
   record(event: WorkoutJournalEvent, opts?: { immediate?: boolean }): void {
     if (this.closed) return;
     this.allEvents.push(event);
-    this.pendingRemote.push(event);
+    this.dirtyRemote = true;
 
     const now = performance.now();
     if (opts?.immediate || now - this.lastLocalSaveMs >= LOCAL_THROTTLE_MS) {
@@ -145,31 +156,47 @@ export class WorkoutJournalWriter {
   flushLocalNow(): void {
     if (this.allEvents.length === 0) return;
     const ndjson = `${this.allEvents.map((e) => JSON.stringify(e)).join('\n')}\n`;
-    safeLocalStorageSet(`${LOCAL_STORAGE_PREFIX}${this.journalId}`, ndjson);
+    safeLocalStorageSet(`${getUserStoragePrefix()}${this.journalId}`, ndjson);
     this.lastLocalSaveMs = performance.now();
   }
 
   async flushRemote(): Promise<boolean> {
-    if (this.closed || this.flushing || this.pendingRemote.length === 0) {
+    if (this.closed || this.flushing || !this.dirtyRemote) {
       return true;
     }
+    if (!activeJournalUid || activeJournalUid === 'anonymous') {
+      this.onStatusChange?.('local_only');
+      return false;
+    }
+    const startEvent = this.allEvents.find((e) => e.type === 'session_start');
+    if (!startEvent) {
+      return false;
+    }
+
     this.flushing = true;
-    const batch = this.pendingRemote.slice();
+    this.dirtyRemote = false;
     try {
-      const resp = await fetch(`/api/journals/${encodeURIComponent(this.journalId)}/events`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ events: batch }),
-      });
-      if (!resp.ok) {
+      const ndjson = `${this.allEvents.map((e) => JSON.stringify(e)).join('\n')}\n`;
+      if (ndjson.length > MAX_CLOUD_NDJSON_BYTES) {
         this.onStatusChange?.('local_only');
         return false;
       }
-      // Remove only the exact acknowledged prefix so newly arrived events stay queued
-      this.pendingRemote.splice(0, batch.length);
-      this.onStatusChange?.(this.pendingRemote.length === 0 ? 'synced' : 'buffering');
+
+      const kind = startEvent.kind;
+      const startedAt = startEvent.startedAt;
+
+      await setDoc(doc(firestoreDb, 'users', activeJournalUid, 'pendingJournals', this.journalId), {
+        journalId: this.journalId,
+        kind,
+        startedAt,
+        updatedAt: new Date().toISOString(),
+        eventsNdjson: ndjson,
+      });
+
+      this.onStatusChange?.(this.dirtyRemote ? 'buffering' : 'synced');
       return true;
     } catch {
+      this.dirtyRemote = true;
       this.onStatusChange?.('local_only');
       return false;
     } finally {
@@ -180,43 +207,27 @@ export class WorkoutJournalWriter {
   flushOnPageHide(): void {
     if (this.closed) return;
     this.flushLocalNow();
-    if (this.pendingRemote.length === 0) return;
-    try {
-      const payload = JSON.stringify({ events: this.pendingRemote });
-      const blob = new Blob([payload], { type: 'application/json' });
-      const sent = navigator.sendBeacon(
-        `/api/journals/${encodeURIComponent(this.journalId)}/events`,
-        blob,
-      );
-      if (sent) {
-        this.pendingRemote = [];
-      }
-    } catch {
-      // localStorage already holds the complete copy
+    if (this.dirtyRemote) {
+      void this.flushRemote();
     }
   }
 
-  /**
-   * Called ONLY after the database save endpoint returns a confirmed saved session ID.
-   * Server has already deleted its NDJSON file after verifying SQLite persistence.
-   */
   markSavedAndCleanupLocal(): void {
     this.stop();
     deleteLocalJournal(this.journalId);
   }
 
-  /**
-   * Called ONLY when the user explicitly clicks "Discard Without Saving".
-   */
   async discardAndCleanupEverywhere(): Promise<void> {
     this.stop();
     deleteLocalJournal(this.journalId);
-    try {
-      await fetch(`/api/journals/${encodeURIComponent(this.journalId)}`, {
-        method: 'DELETE',
-      });
-    } catch {
-      // Ignore if server offline
+    if (activeJournalUid && activeJournalUid !== 'anonymous') {
+      try {
+        await deleteDoc(
+          doc(firestoreDb, 'users', activeJournalUid, 'pendingJournals', this.journalId),
+        );
+      } catch {
+        // Ignore if offline
+      }
     }
   }
 

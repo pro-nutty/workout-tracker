@@ -1,0 +1,557 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — Ergon Fitness & HRV Coherence
+// ===============================================================
+//
+// Strictly per-user isolated under users/{uid}. All collections deny
+// unauthenticated and cross-user access. Global default deny applies
+// to every unmatched path.
+//
+// 1. Collection: users/{uid}
+//    Document ID: Firebase Auth UID
+//    Access: owner get, create, update; list and delete denied (account
+//            deletion is handled via Cloud Functions Admin SDK).
+//    Fields (strict schema):
+//      - userBodyweightLbs: number (required, 50..600)
+//      - maxZone2Hr: int (required, 80..220)
+//      - concept2Connected: bool (required; MUST be false on create; immutable by client on update)
+//      - concept2Environment: string (required, 'production' | 'development')
+//      - concept2LastSyncedAt: string (ISO 8601, 1..64) | null (required; MUST be null on create; immutable by client on update)
+//      - showSimulated: bool (required)
+//      - defaultBreathProtocol: string (required, 'resonance_equal' | 'extended_exhale' | 'box' | 'free' | 'open_meditation')
+//      - defaultBreathBpm: number (required, 4.5..7.0)
+//      - defaultChallengeLevel: string (required, 'standard' | 'high' | 'master')
+//      - defaultMindDurationMin: int (required, 1..120)
+//      - breathAudioEnabled: bool (required)
+//      - coherenceChimesEnabled: bool (required)
+//      - email: string (<= 320) | null (optional)
+//      - displayName: string (<= 120) | null (optional)
+//      - createdAt: string (required, ISO 8601, 1..64, immutable after create)
+//      - updatedAt: string (required, ISO 8601, 1..64)
+//
+// 2. Collection: users/{uid}/private/{docId}
+//    Access: strictly server-only (Concept2 OAuth tokens); client read/write denied.
+//
+// 3. Collection: users/{uid}/templates/{templateId}
+//    Document ID: 'A' or 'B'
+//    Access: owner read, create, update; delete denied.
+//    Fields (strict schema):
+//      - id: string (required, matches templateId, immutable)
+//      - name: string (required, 1..80)
+//      - intervalSeconds: int (required, 10..600)
+//      - totalRounds: int (required, 1..120)
+//      - updatedAt: string (required, ISO 8601, 1..64)
+//      - targetTonnageLbs: number (required, 0..10000000)
+//      - slots: list (required, size 1..20)
+//
+// 4. Collection: users/{uid}/strengthSessions/{sessionId}
+//    Access: owner read, create, update (notes only), delete.
+//    Fields (strict schema):
+//      - templateId: string (required, 'A' | 'B')
+//      - templateNameSnapshot: string (required, 1..100)
+//      - startedAt: string (required, ISO 8601, 1..64)
+//      - endedAt: string (required, ISO 8601, 1..64)
+//      - wallDurationSeconds: int (required, 1..86400)
+//      - plannedRounds: int (required, 1..120)
+//      - completedRounds: int (required, 0..120)
+//      - totalTonnageLbs: number (required, 0..10000000)
+//      - avgHr: number (required, 0..300)
+//      - totalHeartbeats: number (required, 0..1000000)
+//      - yieldLbsPerBeat: number (required, 0..100000)
+//      - isPartial: bool (required)
+//      - isSimulated: bool (required)
+//      - bleDropoutSeconds: int (required, 0..86400)
+//      - notes: string (required, 0..2000; only mutable field on update)
+//      - rounds: list (required, size 1..120)
+//
+// 5. Collection: users/{uid}/strengthSessions/{sessionId}/telemetry/{docId}
+//    Document ID: 'hr' or matches ^hr_[0-9]+$
+//    Access: owner read, create, delete; update denied (immutable telemetry).
+//    Fields (strict schema):
+//      - samples: list (required, size 0..7200)
+//
+// 6. Collection: users/{uid}/cardioSessions/{sessionId}
+//    Document ID: matches concept2ResultId
+//    Access: owner read, create, update, delete.
+//    Fields (strict schema):
+//      - concept2ResultId: string (required, 1..120, matches sessionId, immutable)
+//      - performedAt: string (required, ISO 8601, 1..64)
+//      - workoutType: string (required, 1..120)
+//      - category: string (required, 'steady_state' | 'intervals')
+//      - workDistanceM: int (required, 0..1000000)
+//      - workTimeTenths: int (required, 0..864000)
+//      - restTimeTenths: int (required, 0..864000)
+//      - avgHr: number (0..300) | null (required)
+//      - maxHr: number (0..300) | null (required)
+//      - totalHeartbeats: number (0..1000000) | null (required)
+//      - yieldMPerBeat: number (0..100000) | null (required)
+//      - missingHr: bool (required)
+//      - source: string (required, 'api' | 'csv')
+//      - notes: string (required, 0..2000)
+//
+// 7. Collection: users/{uid}/mindSessions/{sessionId}
+//    Access: owner read, create, update (notes only), delete.
+//    Fields (strict schema):
+//      - mode: string (required, 'breath' | 'meditation')
+//      - protocol: string (required, 'resonance_equal' | 'extended_exhale' | 'box' | 'free' | 'open_meditation')
+//      - targetBreathBpm: number (3..15) | null (required)
+//      - challengeLevel: string (required, 'standard' | 'high' | 'master')
+//      - timerType: string (required, 'countdown' | 'stopwatch')
+//      - plannedDurationSeconds: int (60..86400) | null (required)
+//      - actualDurationSeconds: int (required, 60..86400)
+//      - startedAt: string (required, ISO 8601, 1..64)
+//      - endedAt: string (required, ISO 8601, 1..64)
+//      - coherenceScore: number (required, 0..100)
+//      - peakCoherence: number (required, 0..100)
+//      - pctLow: number (required, 0..100)
+//      - pctMedium: number (required, 0..100)
+//      - pctHigh: number (required, 0..100)
+//      - rmssdMs: number (required, 0..10000)
+//      - avgHr: number (required, 0..300)
+//      - hrDropBpm: number (required, -200..200)
+//      - rsaSwingBpm: number (required, 0..200)
+//      - artifactCount: int (required, 0..1000000)
+//      - rrCount: int (required, 0..1000000)
+//      - isPartial: bool (required)
+//      - isSimulated: bool (required)
+//      - notes: string (required, 0..2000; only mutable field on update)
+//
+// 8. Collection: users/{uid}/mindSessions/{sessionId}/telemetry/{docId}
+//    Document ID: 'timeline' or matches ^rr_[0-9]+$
+//    Access: owner read, create, delete; update denied (immutable telemetry).
+//    Fields (strict schema):
+//      - If docId == 'timeline': timeline: list (required, size 0..14400)
+//      - If docId matches ^rr_[0-9]+$: rrIntervals: list (required, size 0..10000)
+//
+// 9. Collection: users/{uid}/pendingJournals/{journalId}
+//    Document ID: matches ^[a-zA-Z0-9_-]{8,80}$
+//    Access: owner read, create, update, delete.
+//    Fields (strict schema):
+//      - journalId: string (required, matches journalId, immutable)
+//      - kind: string (required, 'strength' | 'mind', immutable)
+//      - startedAt: string (required, ISO 8601, 1..64, immutable)
+//      - updatedAt: string (required, ISO 8601, 1..64)
+//      - eventsNdjson: string (required, 0..500000)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isAuthenticated() && request.auth.uid == uid;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidIsoString(val) {
+      return val is string &&
+        val.size() >= 1 &&
+        val.size() <= 64 &&
+        val.matches('^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})?$');
+    }
+
+    function isValidNumberRange(val, minVal, maxVal) {
+      return val is number && val >= minVal && val <= maxVal;
+    }
+
+    function isValidIntRange(val, minVal, maxVal) {
+      return val is int && val >= minVal && val <= maxVal;
+    }
+
+    function isValidListRange(val, minSize, maxSize) {
+      return val is list && val.size() >= minSize && val.size() <= maxSize;
+    }
+
+    function isValidBreathProtocol(val) {
+      return val in ['resonance_equal', 'extended_exhale', 'box', 'free', 'open_meditation'];
+    }
+
+    function isValidChallengeLevel(val) {
+      return val in ['standard', 'high', 'master'];
+    }
+
+    function isValidTemplateId(val) {
+      return val in ['A', 'B'];
+    }
+
+    function isValidJournalId(val) {
+      return val is string && val.matches('^[a-zA-Z0-9_-]{8,80}$');
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update rules)
+    // ===============================================================
+
+    function isValidUser(data) {
+      let requiredFields = [
+        'userBodyweightLbs',
+        'maxZone2Hr',
+        'concept2Connected',
+        'concept2Environment',
+        'concept2LastSyncedAt',
+        'showSimulated',
+        'defaultBreathProtocol',
+        'defaultBreathBpm',
+        'defaultChallengeLevel',
+        'defaultMindDurationMin',
+        'breathAudioEnabled',
+        'coherenceChimesEnabled',
+        'createdAt',
+        'updatedAt'
+      ];
+      let allowedFields = [
+        'userBodyweightLbs',
+        'maxZone2Hr',
+        'concept2Connected',
+        'concept2Environment',
+        'concept2LastSyncedAt',
+        'showSimulated',
+        'defaultBreathProtocol',
+        'defaultBreathBpm',
+        'defaultChallengeLevel',
+        'defaultMindDurationMin',
+        'breathAudioEnabled',
+        'coherenceChimesEnabled',
+        'email',
+        'displayName',
+        'createdAt',
+        'updatedAt'
+      ];
+
+      return hasOnlyAllowedFields(data, allowedFields) &&
+        hasRequiredFields(data, requiredFields) &&
+        isValidNumberRange(data.userBodyweightLbs, 50, 600) &&
+        isValidIntRange(data.maxZone2Hr, 80, 220) &&
+        data.concept2Connected is bool &&
+        data.concept2Environment in ['production', 'development'] &&
+        (data.concept2LastSyncedAt == null || isValidIsoString(data.concept2LastSyncedAt)) &&
+        data.showSimulated is bool &&
+        isValidBreathProtocol(data.defaultBreathProtocol) &&
+        isValidNumberRange(data.defaultBreathBpm, 4.5, 7.0) &&
+        isValidChallengeLevel(data.defaultChallengeLevel) &&
+        isValidIntRange(data.defaultMindDurationMin, 1, 120) &&
+        data.breathAudioEnabled is bool &&
+        data.coherenceChimesEnabled is bool &&
+        (!('email' in data) || data.email == null || isValidString(data.email, 0, 320)) &&
+        (!('displayName' in data) || data.displayName == null || isValidString(data.displayName, 0, 120)) &&
+        isValidIsoString(data.createdAt) &&
+        isValidIsoString(data.updatedAt);
+    }
+
+    function isValidTemplate(data, templateId) {
+      let fields = [
+        'id',
+        'name',
+        'intervalSeconds',
+        'totalRounds',
+        'updatedAt',
+        'targetTonnageLbs',
+        'slots'
+      ];
+
+      return isValidTemplateId(templateId) &&
+        hasOnlyAllowedFields(data, fields) &&
+        hasRequiredFields(data, fields) &&
+        data.id is string &&
+        data.id == templateId &&
+        isValidString(data.name, 1, 80) &&
+        isValidIntRange(data.intervalSeconds, 10, 600) &&
+        isValidIntRange(data.totalRounds, 1, 120) &&
+        isValidIsoString(data.updatedAt) &&
+        isValidNumberRange(data.targetTonnageLbs, 0, 10000000) &&
+        isValidListRange(data.slots, 1, 20) &&
+        data.slots[0] is map;
+    }
+
+    function isValidStrengthSession(data) {
+      let fields = [
+        'templateId',
+        'templateNameSnapshot',
+        'startedAt',
+        'endedAt',
+        'wallDurationSeconds',
+        'plannedRounds',
+        'completedRounds',
+        'totalTonnageLbs',
+        'avgHr',
+        'totalHeartbeats',
+        'yieldLbsPerBeat',
+        'isPartial',
+        'isSimulated',
+        'bleDropoutSeconds',
+        'notes',
+        'rounds'
+      ];
+
+      return hasOnlyAllowedFields(data, fields) &&
+        hasRequiredFields(data, fields) &&
+        isValidTemplateId(data.templateId) &&
+        isValidString(data.templateNameSnapshot, 1, 100) &&
+        isValidIsoString(data.startedAt) &&
+        isValidIsoString(data.endedAt) &&
+        isValidIntRange(data.wallDurationSeconds, 1, 86400) &&
+        isValidIntRange(data.plannedRounds, 1, 120) &&
+        isValidIntRange(data.completedRounds, 0, 120) &&
+        isValidNumberRange(data.totalTonnageLbs, 0, 10000000) &&
+        isValidNumberRange(data.avgHr, 0, 300) &&
+        isValidNumberRange(data.totalHeartbeats, 0, 1000000) &&
+        isValidNumberRange(data.yieldLbsPerBeat, 0, 100000) &&
+        data.isPartial is bool &&
+        data.isSimulated is bool &&
+        isValidIntRange(data.bleDropoutSeconds, 0, 86400) &&
+        isValidString(data.notes, 0, 2000) &&
+        isValidListRange(data.rounds, 1, 120) &&
+        data.rounds[0] is map;
+    }
+
+    function isValidStrengthTelemetry(data, docId) {
+      return (docId == 'hr' || docId.matches('^hr_[0-9]+$')) &&
+        hasOnlyAllowedFields(data, ['samples']) &&
+        hasRequiredFields(data, ['samples']) &&
+        isValidListRange(data.samples, 0, 7200);
+    }
+
+    function isValidCardioSession(data, sessionId) {
+      let fields = [
+        'concept2ResultId',
+        'performedAt',
+        'workoutType',
+        'category',
+        'workDistanceM',
+        'workTimeTenths',
+        'restTimeTenths',
+        'avgHr',
+        'maxHr',
+        'totalHeartbeats',
+        'yieldMPerBeat',
+        'missingHr',
+        'source',
+        'notes'
+      ];
+
+      return hasOnlyAllowedFields(data, fields) &&
+        hasRequiredFields(data, fields) &&
+        isValidString(data.concept2ResultId, 1, 120) &&
+        data.concept2ResultId == sessionId &&
+        isValidIsoString(data.performedAt) &&
+        isValidString(data.workoutType, 1, 120) &&
+        data.category in ['steady_state', 'intervals'] &&
+        isValidIntRange(data.workDistanceM, 0, 1000000) &&
+        isValidIntRange(data.workTimeTenths, 0, 864000) &&
+        isValidIntRange(data.restTimeTenths, 0, 864000) &&
+        (data.avgHr == null || isValidNumberRange(data.avgHr, 0, 300)) &&
+        (data.maxHr == null || isValidNumberRange(data.maxHr, 0, 300)) &&
+        (data.totalHeartbeats == null || isValidNumberRange(data.totalHeartbeats, 0, 1000000)) &&
+        (data.yieldMPerBeat == null || isValidNumberRange(data.yieldMPerBeat, 0, 100000)) &&
+        data.missingHr is bool &&
+        data.source in ['api', 'csv'] &&
+        isValidString(data.notes, 0, 2000);
+    }
+
+    function isValidMindSession(data) {
+      let fields = [
+        'mode',
+        'protocol',
+        'targetBreathBpm',
+        'challengeLevel',
+        'timerType',
+        'plannedDurationSeconds',
+        'actualDurationSeconds',
+        'startedAt',
+        'endedAt',
+        'coherenceScore',
+        'peakCoherence',
+        'pctLow',
+        'pctMedium',
+        'pctHigh',
+        'rmssdMs',
+        'avgHr',
+        'hrDropBpm',
+        'rsaSwingBpm',
+        'artifactCount',
+        'rrCount',
+        'isPartial',
+        'isSimulated',
+        'notes'
+      ];
+
+      return hasOnlyAllowedFields(data, fields) &&
+        hasRequiredFields(data, fields) &&
+        data.mode in ['breath', 'meditation'] &&
+        isValidBreathProtocol(data.protocol) &&
+        (data.targetBreathBpm == null || isValidNumberRange(data.targetBreathBpm, 3, 15)) &&
+        isValidChallengeLevel(data.challengeLevel) &&
+        data.timerType in ['countdown', 'stopwatch'] &&
+        (data.plannedDurationSeconds == null || isValidIntRange(data.plannedDurationSeconds, 60, 86400)) &&
+        isValidIntRange(data.actualDurationSeconds, 60, 86400) &&
+        isValidIsoString(data.startedAt) &&
+        isValidIsoString(data.endedAt) &&
+        isValidNumberRange(data.coherenceScore, 0, 100) &&
+        isValidNumberRange(data.peakCoherence, 0, 100) &&
+        isValidNumberRange(data.pctLow, 0, 100) &&
+        isValidNumberRange(data.pctMedium, 0, 100) &&
+        isValidNumberRange(data.pctHigh, 0, 100) &&
+        isValidNumberRange(data.rmssdMs, 0, 10000) &&
+        isValidNumberRange(data.avgHr, 0, 300) &&
+        isValidNumberRange(data.hrDropBpm, -200, 200) &&
+        isValidNumberRange(data.rsaSwingBpm, 0, 200) &&
+        isValidIntRange(data.artifactCount, 0, 1000000) &&
+        isValidIntRange(data.rrCount, 0, 1000000) &&
+        data.isPartial is bool &&
+        data.isSimulated is bool &&
+        isValidString(data.notes, 0, 2000);
+    }
+
+    function isValidMindTelemetry(data, docId) {
+      return (
+        docId == 'timeline' &&
+        hasOnlyAllowedFields(data, ['timeline']) &&
+        hasRequiredFields(data, ['timeline']) &&
+        isValidListRange(data.timeline, 0, 14400)
+      ) || (
+        docId.matches('^rr_[0-9]+$') &&
+        hasOnlyAllowedFields(data, ['rrIntervals']) &&
+        hasRequiredFields(data, ['rrIntervals']) &&
+        isValidListRange(data.rrIntervals, 0, 10000)
+      );
+    }
+
+    function isValidPendingJournal(data, journalId) {
+      let fields = ['journalId', 'kind', 'startedAt', 'updatedAt', 'eventsNdjson'];
+
+      return isValidJournalId(journalId) &&
+        hasOnlyAllowedFields(data, fields) &&
+        hasRequiredFields(data, fields) &&
+        data.journalId is string &&
+        data.journalId == journalId &&
+        data.kind in ['strength', 'mind'] &&
+        isValidIsoString(data.startedAt) &&
+        isValidIsoString(data.updatedAt) &&
+        isValidString(data.eventsNdjson, 0, 500000);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /users/{uid} {
+      // User profile & public settings: owner-only get/create/update; deny list & delete
+      allow get: if isOwner(uid);
+      allow list: if false;
+      allow create: if isOwner(uid) &&
+        isValidUser(request.resource.data) &&
+        request.resource.data.concept2Connected == false &&
+        request.resource.data.concept2LastSyncedAt == null;
+      allow update: if isOwner(uid) &&
+        isValidUser(request.resource.data) &&
+        areImmutableFieldsUnchanged(['concept2Connected', 'concept2LastSyncedAt', 'createdAt']);
+      allow delete: if false;
+
+      // Server-only secrets (Concept2 OAuth tokens)
+      match /private/{docId} {
+        allow read, write: if false;
+      }
+
+      // Strength workout templates ('A' and 'B')
+      match /templates/{templateId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) &&
+          isValidTemplate(request.resource.data, templateId);
+        allow update: if isOwner(uid) &&
+          isValidTemplate(request.resource.data, templateId) &&
+          request.resource.data.id == resource.data.id;
+        allow delete: if false;
+      }
+
+      // Strength sessions & immutable HR telemetry chunks
+      match /strengthSessions/{sessionId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) &&
+          isValidStrengthSession(request.resource.data);
+        allow update: if isOwner(uid) &&
+          isValidStrengthSession(request.resource.data) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['notes']);
+        allow delete: if isOwner(uid);
+
+        match /telemetry/{docId} {
+          allow read: if isOwner(uid);
+          allow create: if isOwner(uid) &&
+            isValidStrengthTelemetry(request.resource.data, docId);
+          allow update: if false;
+          allow delete: if isOwner(uid);
+        }
+      }
+
+      // Cardio sessions (Concept2 CSV import / notes edits; API sync via Admin SDK)
+      match /cardioSessions/{sessionId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) &&
+          isValidCardioSession(request.resource.data, sessionId);
+        allow update: if isOwner(uid) &&
+          isValidCardioSession(request.resource.data, sessionId) &&
+          request.resource.data.concept2ResultId == resource.data.concept2ResultId;
+        allow delete: if isOwner(uid);
+      }
+
+      // Mind / HRV coherence sessions & immutable timeline/RR telemetry chunks
+      match /mindSessions/{sessionId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) &&
+          isValidMindSession(request.resource.data);
+        allow update: if isOwner(uid) &&
+          isValidMindSession(request.resource.data) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['notes']);
+        allow delete: if isOwner(uid);
+
+        match /telemetry/{docId} {
+          allow read: if isOwner(uid);
+          allow create: if isOwner(uid) &&
+            isValidMindTelemetry(request.resource.data, docId);
+          allow update: if false;
+          allow delete: if isOwner(uid);
+        }
+      }
+
+      // Crash-recovery NDJSON workout journals
+      match /pendingJournals/{journalId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) &&
+          isValidPendingJournal(request.resource.data, journalId);
+        allow update: if isOwner(uid) &&
+          isValidPendingJournal(request.resource.data, journalId) &&
+          areImmutableFieldsUnchanged(['journalId', 'kind', 'startedAt']);
+        allow delete: if isOwner(uid) &&
+          isValidJournalId(journalId);
+      }
+    }
+
+    // Global default deny for all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

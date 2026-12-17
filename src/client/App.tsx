@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import type { User } from 'firebase/auth';
 import {
   Activity,
   Download,
@@ -50,7 +51,9 @@ import type {
   TemplateId,
   WorkoutTemplate,
 } from '../shared/types.ts';
+import { AccountMenu } from './components/AccountMenu.tsx';
 import { ActivityRibbon } from './components/ActivityRibbon.tsx';
+import { AuthGate } from './components/AuthGate.tsx';
 import { Concept2Modal } from './components/Concept2Modal.tsx';
 import { ConfigureWorkoutsModal } from './components/ConfigureWorkoutsModal.tsx';
 import { KpiStrip } from './components/KpiStrip.tsx';
@@ -62,17 +65,55 @@ import {
   SessionDetailDrawer,
 } from './components/SessionDetailDrawer.tsx';
 import type { SelectedSessionTarget } from './components/SessionDetailDrawer.tsx';
-import { api } from './lib/api.ts';
+import { api, setDataClient } from './lib/api.ts';
+import { observeAuthUser, signOutUser } from './lib/firebase.ts';
+import { createFirebaseDataClient } from './lib/firebaseDataClient.ts';
 import {
   deleteLocalJournal,
   listLocalRecoveredJournals,
   mergePendingJournals,
   readLocalRawNdjson,
+  setJournalUser,
 } from './lib/workoutJournal.ts';
 
 const DATE_RANGES: DateRangeFilter[] = ['30D', '90D', '6M', 'ALL'];
 
 export function App() {
+  const [authReady, setAuthReady] = useState(false);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+
+  useEffect(() => {
+    return observeAuthUser((user) => {
+      if (user) {
+        setJournalUser(user.uid);
+        setDataClient(createFirebaseDataClient(user));
+      } else {
+        setJournalUser(null);
+      }
+      setAuthUser(user);
+      setAuthReady(true);
+    });
+  }, []);
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-zinc-950 text-zinc-300 flex items-center justify-center">
+        <div className="flex items-center gap-3 text-sm font-medium text-zinc-400">
+          <Activity className="h-5 w-5 animate-pulse text-emerald-400" />
+          <span>Connecting to Ergon…</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return <AuthGate />;
+  }
+
+  return <AuthenticatedErgonApp key={authUser.uid} user={authUser} />;
+}
+
+function AuthenticatedErgonApp({ user }: { user: User }) {
   const [loading, setLoading] = useState(true);
   const [bootError, setBootError] = useState<string | null>(null);
 
@@ -332,7 +373,7 @@ export function App() {
       <div className="flex min-h-screen items-center justify-center bg-zinc-950 text-zinc-400">
         <div className="flex items-center gap-3 text-sm">
           <Activity className="h-5 w-5 animate-pulse text-emerald-400" />
-          Loading Ergon local database...
+          Loading your Ergon workouts...
         </div>
       </div>
     );
@@ -342,11 +383,28 @@ export function App() {
     return (
       <div className="flex min-h-screen items-center justify-center bg-zinc-950 p-6">
         <div className="max-w-md rounded-2xl border border-rose-500/40 bg-rose-950/20 p-6 text-sm text-rose-200">
-          <div className="font-semibold text-rose-100">Unable to reach local Ergon API</div>
+          <div className="font-semibold text-rose-100">Unable to load your Ergon data</div>
           <p className="mt-2 text-xs text-rose-200/80">{bootError}</p>
           <p className="mt-3 text-xs text-zinc-400">
-            Make sure both API and Web servers are running via <code>npm run dev</code>.
+            Check your internet connection or try reloading. If the issue persists, sign out and
+            sign back in.
           </p>
+          <div className="mt-4 flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="rounded-lg bg-white px-3.5 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-zinc-200"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={() => void signOutUser()}
+              className="rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-1.5 text-xs font-semibold text-zinc-200 hover:bg-zinc-800"
+            >
+              Sign Out
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -479,6 +537,16 @@ export function App() {
                 <span>Start Breath / Sit</span>
               </button>
             )}
+            <AccountMenu
+              user={user}
+              onBeforeSignOut={() => {
+                setSelectedSession(null);
+                setEmomOpen(false);
+                setMindModalOpen(false);
+                setConfigureOpen(false);
+                setConcept2ModalOpen(false);
+              }}
+            />
           </div>
         </div>
 
@@ -1158,7 +1226,7 @@ export function App() {
 // Recent 3 Workouts Section (<short desc of workout>....<days ago>)
 
 interface RecentWorkoutRow {
-  id: number;
+  id: string;
   desc: string;
   daysAgo: string;
   dotColor: string;

@@ -1,13 +1,18 @@
+import type {
+  BootstrapPayload,
+  Concept2CsvImportResult,
+  Concept2SyncResult,
+  CreateMindSessionInput,
+  CreateStrengthSessionInput,
+  ErgonDataClient,
+  UpdateSettingsInput,
+  UpdateTemplateInput,
+} from '../../shared/dataClient.ts';
 import type { RecoveredJournalSession } from '../../shared/journal.ts';
 import type {
-  BreathProtocol,
   CardioSessionSummary,
-  ChallengeLevel,
   MindSessionDetail,
-  MindSessionMode,
   MindSessionSummary,
-  MindTimerType,
-  RawRrBeat,
   SettingsPublic,
   StrengthSessionDetail,
   StrengthSessionSummary,
@@ -15,14 +20,7 @@ import type {
   WorkoutTemplate,
 } from '../../shared/types.ts';
 
-export interface BootstrapPayload {
-  settings: SettingsPublic;
-  templates: WorkoutTemplate[];
-  strengthSessions: StrengthSessionSummary[];
-  cardioSessions: CardioSessionSummary[];
-  mindSessions: MindSessionSummary[];
-  pendingJournals: RecoveredJournalSession[];
-}
+export type { BootstrapPayload };
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(url, {
@@ -40,136 +38,69 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
-export const api = {
+export const httpDataClient: ErgonDataClient = {
   bootstrap: () => requestJson<BootstrapPayload>('/api/bootstrap'),
 
-  updateSettings: (payload: Partial<{
-    userBodyweightLbs: number;
-    maxZone2Hr: number;
-    concept2ClientId: string;
-    concept2ClientSecret: string;
-    concept2Environment: 'production' | 'development';
-    showSimulated: boolean;
-    defaultBreathProtocol: BreathProtocol;
-    defaultBreathBpm: number;
-    defaultChallengeLevel: ChallengeLevel;
-    defaultMindDurationMin: number;
-    breathAudioEnabled: boolean;
-    coherenceChimesEnabled: boolean;
-  }>) =>
+  updateSettings: (payload: UpdateSettingsInput) =>
     requestJson<SettingsPublic>('/api/settings', {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
 
-  updateTemplate: (
-    id: TemplateId,
-    payload: {
-      name: string;
-      intervalSeconds: number;
-      totalRounds: number;
-      slots: Array<{
-        exerciseName: string;
-        targetReps: number;
-        repRangeLabel?: string | null;
-        weightLbs: number;
-        isRest: boolean;
-      }>;
-    },
-  ) =>
+  updateTemplate: (id: TemplateId, payload: UpdateTemplateInput) =>
     requestJson<WorkoutTemplate>(`/api/templates/${id}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
 
-  createStrengthSession: (payload: {
-    templateId: TemplateId;
-    templateNameSnapshot: string;
-    startedAt: string;
-    endedAt: string;
-    wallDurationSeconds: number;
-    plannedRounds: number;
-    completedRounds: number;
-    isPartial: boolean;
-    isSimulated: boolean;
-    notes: string;
-    journalId?: string;
-    rounds: Array<{
-      roundNumber: number;
-      exerciseName: string;
-      plannedReps: number;
-      completedReps: number;
-      weightLbs: number;
-      isRest: boolean;
-    }>;
-    rawHrReadings: Array<{
-      elapsedSecond: number;
-      bpm: number;
-      rrIntervalsMs?: number[];
-    }>;
-  }) =>
+  createStrengthSession: (payload: CreateStrengthSessionInput) =>
     requestJson<StrengthSessionDetail>('/api/strength/sessions', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
-  getStrengthSessionDetail: (id: number) =>
-    requestJson<StrengthSessionDetail>(`/api/strength/sessions/${id}`),
+  getStrengthSessionDetail: (id: string) =>
+    requestJson<StrengthSessionDetail>(`/api/strength/sessions/${encodeURIComponent(id)}`),
 
-  updateStrengthNotes: (id: number, notes: string) =>
-    requestJson<StrengthSessionSummary>(`/api/strength/sessions/${id}`, {
+  updateStrengthNotes: (id: string, notes: string) =>
+    requestJson<StrengthSessionSummary>(`/api/strength/sessions/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify({ notes }),
     }),
 
-  deleteStrengthSession: (id: number) =>
-    requestJson<{ deleted: boolean }>(`/api/strength/sessions/${id}`, {
+  deleteStrengthSession: (id: string) =>
+    requestJson<{ deleted: boolean }>(`/api/strength/sessions/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
 
-  updateCardioNotes: (id: number, notes: string) =>
-    requestJson<CardioSessionSummary>(`/api/cardio/sessions/${id}`, {
+  updateCardioNotes: (id: string, notes: string) =>
+    requestJson<CardioSessionSummary>(`/api/cardio/sessions/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify({ notes }),
     }),
 
-  deleteCardioSession: (id: number) =>
-    requestJson<{ deleted: boolean }>(`/api/cardio/sessions/${id}`, {
+  deleteCardioSession: (id: string) =>
+    requestJson<{ deleted: boolean }>(`/api/cardio/sessions/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
 
-  createMindSession: (payload: {
-    mode: MindSessionMode;
-    protocol: BreathProtocol;
-    targetBreathBpm: number | null;
-    challengeLevel: ChallengeLevel;
-    timerType: MindTimerType;
-    plannedDurationSeconds: number | null;
-    actualDurationSeconds: number;
-    startedAt: string;
-    endedAt: string;
-    isPartial: boolean;
-    isSimulated: boolean;
-    notes: string;
-    journalId?: string;
-    rawRrBeats: RawRrBeat[];
-  }) =>
+  createMindSession: (payload: CreateMindSessionInput) =>
     requestJson<MindSessionDetail>('/api/mind/sessions', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
-  getMindSessionDetail: (id: number) =>
-    requestJson<MindSessionDetail>(`/api/mind/sessions/${id}`),
+  getMindSessionDetail: (id: string) =>
+    requestJson<MindSessionDetail>(`/api/mind/sessions/${encodeURIComponent(id)}`),
 
-  updateMindNotes: (id: number, notes: string) =>
-    requestJson<MindSessionSummary>(`/api/mind/sessions/${id}`, {
+  updateMindNotes: (id: string, notes: string) =>
+    requestJson<MindSessionSummary>(`/api/mind/sessions/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify({ notes }),
     }),
 
-  deleteMindSession: (id: number) =>
-    requestJson<{ deleted: boolean }>(`/api/mind/sessions/${id}`, {
+  deleteMindSession: (id: string) =>
+    requestJson<{ deleted: boolean }>(`/api/mind/sessions/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
 
@@ -189,24 +120,30 @@ export const api = {
     requestJson<SettingsPublic>('/api/concept2/disconnect', { method: 'POST' }),
 
   syncConcept2: (full = false) =>
-    requestJson<{
-      fetchedTotal: number;
-      importedOrUpdated: number;
-      skippedMissingHr: number;
-      syncedAt: string;
-      settings: SettingsPublic;
-      cardioSessions: CardioSessionSummary[];
-    }>(`/api/concept2/sync${full ? '?full=1' : ''}`, { method: 'POST' }),
+    requestJson<Concept2SyncResult>(`/api/concept2/sync${full ? '?full=1' : ''}`, {
+      method: 'POST',
+    }),
 
   importConcept2Csv: (csvText: string) =>
-    requestJson<{
-      parsedTotal: number;
-      importedOrUpdated: number;
-      skippedMissingHr: number;
-      settings: SettingsPublic;
-      cardioSessions: CardioSessionSummary[];
-    }>('/api/concept2/import-csv', {
+    requestJson<Concept2CsvImportResult>('/api/concept2/import-csv', {
       method: 'POST',
       body: JSON.stringify({ csvText }),
     }),
 };
+
+/**
+ * Active data client singleton. Swapped from legacy HTTP to Firebase Firestore + Cloud Functions
+ * once Firebase Auth & Firestore cutover is active.
+ */
+let activeClient: ErgonDataClient = httpDataClient;
+
+export function setDataClient(client: ErgonDataClient): void {
+  activeClient = client;
+}
+
+export const api: ErgonDataClient = new Proxy({} as ErgonDataClient, {
+  get(_target, prop: keyof ErgonDataClient) {
+    return (...args: unknown[]) =>
+      (activeClient[prop] as (...inner: unknown[]) => unknown)(...args);
+  },
+});

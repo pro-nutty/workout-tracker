@@ -11,12 +11,16 @@
     "build": "tsc --noEmit && vite build",
     "start": "NODE_ENV=production node --no-warnings=ExperimentalWarning --import tsx src/server/index.ts",
     "prod:sync": "launchctl kickstart -k gui/$(id -u)/com.ergon.server",
+    "firebase:emulators": "npx -y firebase-tools@latest emulators:start",
+    "firebase:deploy": "npm run build && npm --prefix functions run build && npx -y firebase-tools@latest deploy",
+    "migrate:sqlite": "node --no-warnings=ExperimentalWarning --import tsx scripts/migrate-sqlite-to-firestore.ts",
     "test": "NODE_OPTIONS='--no-warnings=ExperimentalWarning' vitest run",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@hono/node-server": "^1.14.1",
     "@hono/zod-validator": "^0.4.3",
+    "firebase": "^13.5.1",
     "hono": "^4.7.4",
     "lucide-react": "^0.479.0",
     "react": "^19.0.0",

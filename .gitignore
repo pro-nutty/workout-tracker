@@ -19,3 +19,11 @@ data/
 # Logs & OS files
 *.log
 .DS_Store
+
+# Firebase local artifacts & Cloud Functions build
+.firebase/
+functions/lib/
+functions/node_modules/
+firebase-debug.log
+firestore-debug.log
+ui-debug.log

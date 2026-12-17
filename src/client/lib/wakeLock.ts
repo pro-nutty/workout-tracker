@@ -1,9 +1,11 @@
+import type { WakeLockAdapter } from '../../shared/platform.ts';
+
 interface WakeLockSentinelLike {
   released: boolean;
   release(): Promise<void>;
 }
 
-export class ScreenWakeLockManager {
+export class ScreenWakeLockManager implements WakeLockAdapter {
   private sentinel: WakeLockSentinelLike | null = null;
   private active = false;
 

@@ -114,7 +114,7 @@ describe('Strength yield & BLE dropout heartbeat integration', () => {
 
   it('computes Strength 30-day rolling delta strictly within the same template and excludes Partial/Simulated', () => {
     const baseSession = (overrides: Partial<StrengthSessionSummary>): StrengthSessionSummary => ({
-      id: 1,
+      id: '1',
       templateId: 'A',
       templateNameSnapshot: 'Workout A',
       startedAt: '2026-12-01T15:00:00.000Z',
@@ -135,12 +135,12 @@ describe('Strength yield & BLE dropout heartbeat integration', () => {
 
     const sessions: StrengthSessionSummary[] = [
       // Template A high yield (4.5) — must NOT skew Template B's baseline
-      baseSession({ id: 1, templateId: 'A', startedAt: '2026-12-01T15:00:00Z', yieldLbsPerBeat: 4.5 }),
+      baseSession({ id: '1', templateId: 'A', startedAt: '2026-12-01T15:00:00Z', yieldLbsPerBeat: 4.5 }),
       // Template B full baseline session (2.0)
-      baseSession({ id: 2, templateId: 'B', startedAt: '2026-12-03T15:00:00Z', yieldLbsPerBeat: 2.0 }),
+      baseSession({ id: '2', templateId: 'B', startedAt: '2026-12-03T15:00:00Z', yieldLbsPerBeat: 2.0 }),
       // Template B PARTIAL session (3.2) — must be excluded from 30d baseline
       baseSession({
-        id: 3,
+        id: '3',
         templateId: 'B',
         startedAt: '2026-12-05T15:00:00Z',
         yieldLbsPerBeat: 3.2,
@@ -148,14 +148,14 @@ describe('Strength yield & BLE dropout heartbeat integration', () => {
       }),
       // Template B SIMULATED session (3.5) — must be excluded from 30d baseline
       baseSession({
-        id: 4,
+        id: '4',
         templateId: 'B',
         startedAt: '2026-12-07T15:00:00Z',
         yieldLbsPerBeat: 3.5,
         isSimulated: true,
       }),
       // Latest session: Template B at 2.2 lbs/beat (+10% vs 2.0 baseline!)
-      baseSession({ id: 5, templateId: 'B', startedAt: '2026-12-10T15:00:00Z', yieldLbsPerBeat: 2.2 }),
+      baseSession({ id: '5', templateId: 'B', startedAt: '2026-12-10T15:00:00Z', yieldLbsPerBeat: 2.2 }),
     ];
 
     const kpi = computeStrengthKpi(sessions, 'ALL', false);
@@ -211,7 +211,7 @@ describe('Concept2 API mapper, CSV parser, and Zone 2 cardio filters', () => {
     expect(formatDaysAgo('2026-12-07T09:00:00', now)).toBe('4 days ago');
 
     const strengthDesc = formatShortStrengthDesc({
-      id: 1,
+      id: '1',
       templateId: 'A',
       templateNameSnapshot: 'Workout A — Swings, Pushups & Press',
       startedAt: '2026-12-10T15:00:00Z',
@@ -231,7 +231,7 @@ describe('Concept2 API mapper, CSV parser, and Zone 2 cardio filters', () => {
     expect(strengthDesc).toBe('Workout A — Swings, Pushups & Press · 10,300 lbs · 3.81 lbs/beat');
 
     const cardioDesc = formatShortCardioDesc({
-      id: 2,
+      id: '2',
       concept2ResultId: '1001',
       performedAt: '2026-12-08T08:00:00Z',
       workoutType: 'FixedTimeSplits',
@@ -642,7 +642,7 @@ describe('Mind & Breath HRV DSP engine (artifact filter, FFT coherence, RMSSD, K
 
   it('computes Mind 30-day rolling KPI strictly within the same mode and formats short desc', () => {
     const mk = (overrides: Record<string, unknown>) => ({
-      id: 1,
+      id: '1',
       mode: 'meditation' as const,
       protocol: 'open_meditation' as const,
       targetBreathBpm: null,
@@ -670,13 +670,13 @@ describe('Mind & Breath HRV DSP engine (artifact filter, FFT coherence, RMSSD, K
 
     const sessions = [
       // Breath session at 88 coherence must NOT pollute Meditation baseline
-      mk({ id: 1, mode: 'breath', protocol: 'resonance_equal', targetBreathBpm: 5.5, coherenceScore: 88 }),
+      mk({ id: '1', mode: 'breath', protocol: 'resonance_equal', targetBreathBpm: 5.5, coherenceScore: 88 }),
       // Meditation baseline at 50
-      mk({ id: 2, mode: 'meditation', startedAt: '2026-12-04T08:00:00Z', coherenceScore: 50 }),
+      mk({ id: '2', mode: 'meditation', startedAt: '2026-12-04T08:00:00Z', coherenceScore: 50 }),
       // Simulated meditation at 90 must NOT pollute baseline
-      mk({ id: 3, mode: 'meditation', startedAt: '2026-12-06T08:00:00Z', coherenceScore: 90, isSimulated: true }),
+      mk({ id: '3', mode: 'meditation', startedAt: '2026-12-06T08:00:00Z', coherenceScore: 90, isSimulated: true }),
       // Latest Meditation at 60 (+20% vs 50)
-      mk({ id: 4, mode: 'meditation', startedAt: '2026-12-10T08:00:00Z', coherenceScore: 60 }),
+      mk({ id: '4', mode: 'meditation', startedAt: '2026-12-10T08:00:00Z', coherenceScore: 60 }),
     ];
 
     const kpi = computeMindKpi(sessions, 'meditation', 'coherence', false);
@@ -695,7 +695,7 @@ describe('4-Week Activity Ribbon Grid (3 x 28)', () => {
 
     const strengthSessions: StrengthSessionSummary[] = [
       {
-        id: 1,
+        id: '1',
         templateId: 'A',
         templateNameSnapshot: 'Workout A',
         startedAt: mkLocalIso(0, 9),
@@ -713,7 +713,7 @@ describe('4-Week Activity Ribbon Grid (3 x 28)', () => {
         notes: '',
       },
       {
-        id: 2,
+        id: '2',
         templateId: 'B',
         templateNameSnapshot: 'Workout B',
         startedAt: mkLocalIso(2, 18),
@@ -732,7 +732,7 @@ describe('4-Week Activity Ribbon Grid (3 x 28)', () => {
       },
       // Simulated session should be excluded when showSimulated=false
       {
-        id: 3,
+        id: '3',
         templateId: 'A',
         templateNameSnapshot: 'Workout A',
         startedAt: mkLocalIso(1, 10),
@@ -751,7 +751,7 @@ describe('4-Week Activity Ribbon Grid (3 x 28)', () => {
       },
       // Out-of-window session (30 days ago) should be excluded
       {
-        id: 4,
+        id: '4',
         templateId: 'A',
         templateNameSnapshot: 'Workout A',
         startedAt: mkLocalIso(30, 10),
@@ -772,7 +772,7 @@ describe('4-Week Activity Ribbon Grid (3 x 28)', () => {
 
     const cardioSessions = [
       {
-        id: 10,
+        id: '10',
         concept2ResultId: 'c10',
         performedAt: mkLocalIso(0, 7),
         workoutType: 'FixedTimeSplits',
@@ -792,7 +792,7 @@ describe('4-Week Activity Ribbon Grid (3 x 28)', () => {
 
     const mindSessions = [
       {
-        id: 20,
+        id: '20',
         mode: 'breath' as const,
         protocol: 'resonance_equal' as const,
         targetBreathBpm: 5.5,
@@ -817,7 +817,7 @@ describe('4-Week Activity Ribbon Grid (3 x 28)', () => {
         notes: '',
       },
       {
-        id: 21,
+        id: '21',
         mode: 'meditation' as const,
         protocol: 'open_meditation' as const,
         targetBreathBpm: null,
@@ -842,7 +842,7 @@ describe('4-Week Activity Ribbon Grid (3 x 28)', () => {
         notes: '',
       },
       {
-        id: 22,
+        id: '22',
         mode: 'meditation' as const,
         protocol: 'open_meditation' as const,
         targetBreathBpm: null,

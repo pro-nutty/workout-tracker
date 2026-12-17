@@ -1,23 +1,12 @@
 import { parseHeartRateMeasurement } from '../../shared/bleHeartRate.ts';
+import type {
+  HeartRateListenerCallbacks,
+  HeartRateTransport,
+  HrConnectionStatus,
+  LiveHrSampleEvent,
+} from '../../shared/platform.ts';
 
-export type HrConnectionStatus =
-  | 'disconnected'
-  | 'connecting'
-  | 'connected'
-  | 'reconnecting'
-  | 'simulated';
-
-export interface LiveHrSampleEvent {
-  bpm: number;
-  rrIntervalsMs: number[];
-  sensorContactDetected: boolean | null;
-  timestampMs: number;
-}
-
-export interface HeartRateListenerCallbacks {
-  onStatusChange: (status: HrConnectionStatus, deviceName: string | null, error?: string) => void;
-  onSample: (sample: LiveHrSampleEvent) => void;
-}
+export type { HeartRateListenerCallbacks, HrConnectionStatus, LiveHrSampleEvent };
 
 // Minimal Web Bluetooth DOM interfaces so TypeScript compiles cleanly without extra @types packages
 interface BluetoothRemoteGATTCharacteristicLike extends EventTarget {
@@ -56,7 +45,7 @@ export function isWebBluetoothSupported(): boolean {
   return typeof navigator !== 'undefined' && 'bluetooth' in navigator;
 }
 
-export class HeartRateController {
+export class HeartRateController implements HeartRateTransport {
   private callbacks: HeartRateListenerCallbacks;
   private device: BluetoothDeviceLike | null = null;
   private characteristic: BluetoothRemoteGATTCharacteristicLike | null = null;

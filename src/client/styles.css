@@ -32,3 +32,33 @@ textarea:user-invalid,
 select:user-invalid {
   border-color: #f43f5e;
 }
+
+/* Native popover account menu positioned via CSS Anchor Positioning (modern-web-guidance) */
+@supports (position-area: block-end) {
+  .ergon-account-popover[popover] {
+    position-area: block-end span-inline-start;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    inset: auto;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ergon-account-popover[popover] {
+    opacity: 0;
+    translate: 0 -0.25rem;
+    transition: opacity, translate, display, overlay;
+    transition-duration: 0.15s;
+    transition-behavior: allow-discrete;
+  }
+
+  .ergon-account-popover[popover]:popover-open {
+    opacity: 1;
+    translate: 0 0;
+    transition-duration: 0.1s;
+
+    @starting-style {
+      opacity: 0;
+      translate: 0 -0.25rem;
+    }
+  }
+}

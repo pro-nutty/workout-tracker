@@ -646,7 +646,7 @@ export function MindBreathModal({
         ...(activeJournalId ? { journalId: activeJournalId } : {}),
         rawRrBeats: rrSnapshot,
       });
-      if (saved && saved.id > 0) {
+      if (saved && saved.id.length > 0) {
         journalWriterRef.current?.markSavedAndCleanupLocal();
         if (activeJournalId) deleteLocalJournal(activeJournalId);
         journalWriterRef.current = null;

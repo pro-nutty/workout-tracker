@@ -30,11 +30,11 @@ interface SessionDetailDrawerProps {
   target: SelectedSessionTarget;
   onClose: () => void;
   onStrengthUpdated: (updated: StrengthSessionSummary) => void;
-  onStrengthDeleted: (id: number) => void;
+  onStrengthDeleted: (id: string) => void;
   onCardioUpdated: (updated: CardioSessionSummary) => void;
-  onCardioDeleted: (id: number) => void;
+  onCardioDeleted: (id: string) => void;
   onMindUpdated: (updated: MindSessionSummary) => void;
-  onMindDeleted: (id: number) => void;
+  onMindDeleted: (id: string) => void;
 }
 
 export function formatSplitPace500m(distanceM: number, timeTenths: number): string {

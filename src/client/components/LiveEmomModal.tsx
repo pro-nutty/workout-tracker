@@ -638,7 +638,7 @@ export function LiveEmomModal({
         rawHrReadings: rawReadingsSnapshot,
       });
       // Only clean up local raw journal AFTER DB persistence succeeded with a confirmed session ID
-      if (saved && saved.id > 0) {
+      if (saved && saved.id.length > 0) {
         journalWriterRef.current?.markSavedAndCleanupLocal();
         if (activeJournalId) deleteLocalJournal(activeJournalId);
         journalWriterRef.current = null;

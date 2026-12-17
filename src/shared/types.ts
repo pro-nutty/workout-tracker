@@ -34,7 +34,7 @@ export interface MindTimelinePoint {
 }
 
 export interface MindSessionSummary {
-  id: number;
+  id: string;
   mode: MindSessionMode;
   protocol: BreathProtocol;
   targetBreathBpm: number | null;
@@ -101,7 +101,7 @@ export interface StrengthHrSample {
 }
 
 export interface StrengthSessionSummary {
-  id: number;
+  id: string;
   templateId: TemplateId;
   templateNameSnapshot: string;
   startedAt: string;
@@ -125,7 +125,7 @@ export interface StrengthSessionDetail extends StrengthSessionSummary {
 }
 
 export interface CardioSessionSummary {
-  id: number;
+  id: string;
   concept2ResultId: string;
   performedAt: string;
   workoutType: string;

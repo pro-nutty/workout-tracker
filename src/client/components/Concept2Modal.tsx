@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
-  Copy,
   ExternalLink,
   FileSpreadsheet,
   Link2Off,
@@ -31,31 +30,17 @@ export function Concept2Modal({
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [clientId, setClientId] = useState(settings.concept2ClientId);
-  const [clientSecret, setClientSecret] = useState('');
-  const [environment, setEnvironment] = useState<'production' | 'development'>(
-    settings.concept2Environment,
-  );
   const [maxZone2Hr, setMaxZone2Hr] = useState(settings.maxZone2Hr);
   const [showSimulated, setShowSimulated] = useState(settings.showSimulated);
 
   const [busy, setBusy] = useState(false);
-  const [copiedRedirect, setCopiedRedirect] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-
-  const redirectUri =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/api/concept2/callback`
-      : 'http://localhost:5173/api/concept2/callback';
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
     if (open && !dialog.open) {
-      setClientId(settings.concept2ClientId);
-      setClientSecret('');
-      setEnvironment(settings.concept2Environment);
       setMaxZone2Hr(settings.maxZone2Hr);
       setShowSimulated(settings.showSimulated);
       setStatusMessage(null);
@@ -66,30 +51,16 @@ export function Concept2Modal({
     }
   }, [open, settings]);
 
-  const handleCopyRedirect = async () => {
-    try {
-      await navigator.clipboard.writeText(redirectUri);
-      setCopiedRedirect(true);
-      setTimeout(() => setCopiedRedirect(false), 1800);
-    } catch {
-      // Clipboard fallback ignored
-    }
-  };
-
   const handleSavePreferences = async () => {
     setBusy(true);
     setErrorMessage(null);
     setStatusMessage(null);
     try {
       const updated = await api.updateSettings({
-        concept2ClientId: clientId,
-        ...(clientSecret.trim() ? { concept2ClientSecret: clientSecret.trim() } : {}),
-        concept2Environment: environment,
         maxZone2Hr,
         showSimulated,
       });
       onDataUpdated({ settings: updated });
-      setClientSecret('');
       setStatusMessage('Settings saved.');
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Failed to save settings');
@@ -103,15 +74,11 @@ export function Concept2Modal({
     setErrorMessage(null);
     setStatusMessage(null);
     try {
-      const updated = await api.updateSettings({
-        concept2ClientId: clientId,
-        ...(clientSecret.trim() ? { concept2ClientSecret: clientSecret.trim() } : {}),
-        concept2Environment: environment,
-        maxZone2Hr,
-        showSimulated,
-      });
-      onDataUpdated({ settings: updated });
-      const { authorizeUrl } = await api.getConcept2AuthUrl();
+      const { authorizeUrl, redirectUri } = await api.getConcept2AuthUrl();
+      if (!authorizeUrl) {
+        throw new Error(`No authorizeUrl returned (redirectUri=${redirectUri ?? 'missing'})`);
+      }
+      setStatusMessage(`Redirecting to Concept2 (${redirectUri})…`);
       window.location.href = authorizeUrl;
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Unable to start Concept2 OAuth flow');
@@ -142,7 +109,7 @@ export function Concept2Modal({
     try {
       const updated = await api.disconnectConcept2();
       onDataUpdated({ settings: updated });
-      setStatusMessage('Disconnected Concept2 OAuth tokens.');
+      setStatusMessage('Disconnected your Concept2 Logbook account.');
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Failed to disconnect');
     } finally {
@@ -185,7 +152,7 @@ export function Concept2Modal({
             Concept2 Sync, CSV Import &amp; Settings
           </h1>
           <p className="text-xs text-zinc-400">
-            Pull RowErg workouts via Concept2 Logbook OAuth 2.0 or upload a season CSV export.
+            Connect your personal Concept2 Logbook (ErgData) or upload a season CSV export.
           </p>
         </div>
         <button
@@ -204,11 +171,10 @@ export function Concept2Modal({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold text-zinc-100">
-                1. Concept2 Logbook OAuth 2.0
+                1. Concept2 Logbook / ErgData Sync
               </h2>
               <p className="text-xs text-zinc-400">
-                Create a free developer key at <code>log.concept2.com/developers/keys</code> with{' '}
-                <code>results:read</code> scope.
+                Sign in with your Concept2 Logbook account (<code className="text-zinc-300">results:read</code>) to pull your RowErg workouts automatically.
               </p>
             </div>
             <span
@@ -222,70 +188,11 @@ export function Concept2Modal({
             </span>
           </div>
 
-          <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-zinc-400">OAuth Callback / Redirect URI:</span>
-              <button
-                type="button"
-                onClick={handleCopyRedirect}
-                className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300"
-              >
-                <Copy className="h-3.5 w-3.5" />
-                {copiedRedirect ? 'Copied!' : 'Copy URI'}
-              </button>
-            </div>
-            <div className="mt-1 font-mono text-zinc-200 select-all break-all">{redirectUri}</div>
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div>
-              <label htmlFor="c2-client-id" className="block text-xs text-zinc-400">
-                Client ID
-              </label>
-              <input
-                id="c2-client-id"
-                type="text"
-                value={clientId}
-                onChange={(e) => setClientId(e.target.value)}
-                placeholder="Concept2 OAuth Client ID"
-                className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="c2-client-secret" className="block text-xs text-zinc-400">
-                Client Secret{' '}
-                {settings.hasConcept2ClientSecret && (
-                  <span className="text-emerald-400">(Saved locally)</span>
-                )}
-              </label>
-              <input
-                id="c2-client-secret"
-                type="password"
-                value={clientSecret}
-                onChange={(e) => setClientSecret(e.target.value)}
-                placeholder={
-                  settings.hasConcept2ClientSecret
-                    ? '•••••••••••••••• (leave blank to keep)'
-                    : 'Concept2 OAuth Client Secret'
-                }
-                className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100"
-              />
-            </div>
-          </div>
-
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <div className="flex items-center gap-2 text-xs text-zinc-400">
-              <label htmlFor="c2-env">Server:</label>
-              <select
-                id="c2-env"
-                value={environment}
-                onChange={(e) => setEnvironment(e.target.value as 'production' | 'development')}
-                className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200"
-              >
-                <option value="production">log.concept2.com (Production)</option>
-                <option value="development">log-dev.concept2.com (Dev)</option>
-              </select>
+            <div className="text-xs text-zinc-500">
+              {settings.concept2LastSyncedAt
+                ? `Last synced ${new Date(settings.concept2LastSyncedAt).toLocaleString()}`
+                : 'OAuth tokens are encrypted and stored strictly server-side.'}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -312,12 +219,12 @@ export function Concept2Modal({
               )}
               <button
                 type="button"
-                disabled={busy || !clientId.trim()}
+                disabled={busy}
                 onClick={handleConnectOAuth}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-4 py-2 text-xs font-bold text-zinc-950 hover:bg-sky-400 disabled:opacity-40"
               >
                 <ExternalLink className="h-3.5 w-3.5" />
-                {settings.concept2Connected ? 'Reconnect OAuth' : 'Connect Concept2'}
+                {settings.concept2Connected ? 'Reconnect Concept2' : 'Connect Concept2 Logbook'}
               </button>
             </div>
           </div>

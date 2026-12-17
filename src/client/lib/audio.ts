@@ -1,4 +1,6 @@
-class EmomAudioEngine {
+import type { EmomAudioCuePlayer } from '../../shared/platform.ts';
+
+class EmomAudioEngine implements EmomAudioCuePlayer {
   private ctx: AudioContext | null = null;
   muted = false;
 

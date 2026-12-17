@@ -52,23 +52,8 @@ export interface InternalSettingsRow {
   coherence_chimes_enabled: number;
 }
 
-export interface UpsertCardioSessionInput {
-  concept2ResultId: string;
-  performedAt: string;
-  workoutType: string;
-  category: CardioCategory;
-  workDistanceM: number;
-  workTimeTenths: number;
-  restTimeTenths: number;
-  avgHr: number | null;
-  maxHr: number | null;
-  totalHeartbeats: number | null;
-  yieldMPerBeat: number | null;
-  missingHr: boolean;
-  source: 'api' | 'csv';
-  notes: string;
-  rawJson: string | null;
-}
+import type { UpsertCardioSessionInput } from '../shared/concept2.ts';
+export type { UpsertCardioSessionInput };
 
 export class ErgonRepository {
   readonly db: DatabaseSync;
@@ -557,10 +542,12 @@ export class ErgonRepository {
     return rows.map((r) => this.mapStrengthSummaryRow(r));
   }
 
-  getStrengthSessionDetail(id: number): StrengthSessionDetail | null {
+  getStrengthSessionDetail(id: string | number): StrengthSessionDetail | null {
+    const numId = Number(id);
+    if (!Number.isInteger(numId)) return null;
     const row = this.db
       .prepare('SELECT * FROM strength_sessions WHERE id = ?')
-      .get(id) as Record<string, unknown> | undefined;
+      .get(numId) as Record<string, unknown> | undefined;
     if (!row) return null;
 
     const summary = this.mapStrengthSummaryRow(row);
@@ -568,7 +555,7 @@ export class ErgonRepository {
       .prepare(
         'SELECT * FROM strength_session_rounds WHERE session_id = ? ORDER BY round_number ASC',
       )
-      .all(id) as Array<{
+      .all(numId) as Array<{
       round_number: number;
       exercise_name: string;
       planned_reps: number;
@@ -582,7 +569,7 @@ export class ErgonRepository {
       .prepare(
         'SELECT * FROM strength_hr_samples WHERE session_id = ? ORDER BY elapsed_second ASC',
       )
-      .all(id) as Array<{
+      .all(numId) as Array<{
       elapsed_second: number;
       bpm: number;
       is_interpolated: number;
@@ -698,19 +685,23 @@ export class ErgonRepository {
     return this.getStrengthSessionDetail(insertedId)!;
   }
 
-  updateStrengthSessionNotes(id: number, notes: string): StrengthSessionSummary | null {
+  updateStrengthSessionNotes(id: string | number, notes: string): StrengthSessionSummary | null {
+    const numId = Number(id);
+    if (!Number.isInteger(numId)) return null;
     const res = this.db
       .prepare('UPDATE strength_sessions SET notes = ? WHERE id = ?')
-      .run(notes, id);
+      .run(notes, numId);
     if (res.changes === 0) return null;
     const row = this.db
       .prepare('SELECT * FROM strength_sessions WHERE id = ?')
-      .get(id) as Record<string, unknown>;
+      .get(numId) as Record<string, unknown>;
     return this.mapStrengthSummaryRow(row);
   }
 
-  deleteStrengthSession(id: number): boolean {
-    const res = this.db.prepare('DELETE FROM strength_sessions WHERE id = ?').run(id);
+  deleteStrengthSession(id: string | number): boolean {
+    const numId = Number(id);
+    if (!Number.isInteger(numId)) return false;
+    const res = this.db.prepare('DELETE FROM strength_sessions WHERE id = ?').run(numId);
     return Number(res.changes) > 0;
   }
 
@@ -721,10 +712,12 @@ export class ErgonRepository {
     return rows.map((r) => this.mapCardioSummaryRow(r));
   }
 
-  getCardioSession(id: number): CardioSessionSummary | null {
+  getCardioSession(id: string | number): CardioSessionSummary | null {
+    const numId = Number(id);
+    if (!Number.isInteger(numId)) return null;
     const row = this.db
       .prepare('SELECT * FROM cardio_sessions WHERE id = ?')
-      .get(id) as Record<string, unknown> | undefined;
+      .get(numId) as Record<string, unknown> | undefined;
     return row ? this.mapCardioSummaryRow(row) : null;
   }
 
@@ -788,16 +781,20 @@ export class ErgonRepository {
     return { importedOrUpdated, skippedMissingHr };
   }
 
-  updateCardioSessionNotes(id: number, notes: string): CardioSessionSummary | null {
+  updateCardioSessionNotes(id: string | number, notes: string): CardioSessionSummary | null {
+    const numId = Number(id);
+    if (!Number.isInteger(numId)) return null;
     const res = this.db
       .prepare('UPDATE cardio_sessions SET notes = ? WHERE id = ?')
-      .run(notes, id);
+      .run(notes, numId);
     if (res.changes === 0) return null;
-    return this.getCardioSession(id);
+    return this.getCardioSession(numId);
   }
 
-  deleteCardioSession(id: number): boolean {
-    const res = this.db.prepare('DELETE FROM cardio_sessions WHERE id = ?').run(id);
+  deleteCardioSession(id: string | number): boolean {
+    const numId = Number(id);
+    if (!Number.isInteger(numId)) return false;
+    const res = this.db.prepare('DELETE FROM cardio_sessions WHERE id = ?').run(numId);
     return Number(res.changes) > 0;
   }
 
@@ -808,16 +805,18 @@ export class ErgonRepository {
     return rows.map((r) => this.mapMindSummaryRow(r));
   }
 
-  getMindSessionDetail(id: number): MindSessionDetail | null {
+  getMindSessionDetail(id: string | number): MindSessionDetail | null {
+    const numId = Number(id);
+    if (!Number.isInteger(numId)) return null;
     const row = this.db
       .prepare('SELECT * FROM mind_sessions WHERE id = ?')
-      .get(id) as Record<string, unknown> | undefined;
+      .get(numId) as Record<string, unknown> | undefined;
     if (!row) return null;
 
     const summary = this.mapMindSummaryRow(row);
     const timelineRows = this.db
       .prepare('SELECT * FROM mind_timeline_points WHERE session_id = ? ORDER BY elapsed_second ASC')
-      .all(id) as Array<{
+      .all(numId) as Array<{
       elapsed_second: number;
       instant_hr: number;
       coherence_score: number;
@@ -827,7 +826,7 @@ export class ErgonRepository {
 
     const rrCountRow = this.db
       .prepare('SELECT COUNT(*) as cnt FROM mind_rr_intervals WHERE session_id = ?')
-      .get(id) as { cnt: number };
+      .get(numId) as { cnt: number };
 
     return {
       ...summary,
@@ -918,25 +917,29 @@ export class ErgonRepository {
     return this.getMindSessionDetail(insertedId)!;
   }
 
-  updateMindSessionNotes(id: number, notes: string): MindSessionSummary | null {
+  updateMindSessionNotes(id: string | number, notes: string): MindSessionSummary | null {
+    const numId = Number(id);
+    if (!Number.isInteger(numId)) return null;
     const res = this.db
       .prepare('UPDATE mind_sessions SET notes = ? WHERE id = ?')
-      .run(notes, id);
+      .run(notes, numId);
     if (res.changes === 0) return null;
     const row = this.db
       .prepare('SELECT * FROM mind_sessions WHERE id = ?')
-      .get(id) as Record<string, unknown>;
+      .get(numId) as Record<string, unknown>;
     return this.mapMindSummaryRow(row);
   }
 
-  deleteMindSession(id: number): boolean {
-    const res = this.db.prepare('DELETE FROM mind_sessions WHERE id = ?').run(id);
+  deleteMindSession(id: string | number): boolean {
+    const numId = Number(id);
+    if (!Number.isInteger(numId)) return false;
+    const res = this.db.prepare('DELETE FROM mind_sessions WHERE id = ?').run(numId);
     return Number(res.changes) > 0;
   }
 
   private mapMindSummaryRow(r: Record<string, unknown>): MindSessionSummary {
     return {
-      id: Number(r.id),
+      id: String(r.id),
       mode: r.mode as MindSessionMode,
       protocol: r.protocol as BreathProtocol,
       targetBreathBpm:
@@ -970,7 +973,7 @@ export class ErgonRepository {
 
   private mapStrengthSummaryRow(r: Record<string, unknown>): StrengthSessionSummary {
     return {
-      id: Number(r.id),
+      id: String(r.id),
       templateId: r.template_id as TemplateId,
       templateNameSnapshot: String(r.template_name_snapshot),
       startedAt: String(r.started_at),
@@ -991,7 +994,7 @@ export class ErgonRepository {
 
   private mapCardioSummaryRow(r: Record<string, unknown>): CardioSessionSummary {
     return {
-      id: Number(r.id),
+      id: String(r.id),
       concept2ResultId: String(r.concept2_result_id),
       performedAt: String(r.performed_at),
       workoutType: String(r.workout_type),
